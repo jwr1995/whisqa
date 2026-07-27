@@ -14,7 +14,7 @@ import torchaudio.functional
 from whisqa._checkpoints import get_checkpoint_stream
 from whisqa._models.predictors import MultiHeadPredictor, SingleHeadPredictor
 
-__version__ = "0.1.5"
+__version__ = "0.2.0"
 __all__ = [
     "predict",
     "load_model",
