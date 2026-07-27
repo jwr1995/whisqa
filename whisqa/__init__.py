@@ -20,6 +20,7 @@ __all__ = [
     "load_model",
     "default_dtype",
     "WhiSQA",
+    "annotate",
 ]
 
 _DIMENSIONS = ["mos", "noisiness", "coloration", "discontinuity", "loudness"]
@@ -251,6 +252,44 @@ def _average(rows: List[dict]) -> dict:
     out = {k: round(sum(r[k] for r in rows) / len(rows), 4) for k in keys}
     out["n_windows"] = len(rows)
     return out
+
+
+def annotate(
+    directory: Union[str, Path],
+    output: Union[str, Path],
+    model_type: str = "single",
+    devices: Optional[Sequence[str]] = None,
+    batch_size: int = 16,
+    workers: Optional[int] = None,
+    resume: bool = False,
+    chunk_mode: str = "first",
+    recursive: bool = True,
+    fmt: str = "jsonl",
+    dtype: Optional[str] = None,
+    progress: bool = True,
+) -> List[dict]:
+    """Mass-annotate *directory*, writing results to *output*.
+
+    Runs one independent process per device (see :mod:`whisqa._runner`), with
+    per-shard JSONL checkpointing so an interrupted run can be resumed with
+    ``resume=True``.
+    """
+    from whisqa._runner import run_annotation
+
+    return run_annotation(
+        directory,
+        output,
+        model_type=model_type,
+        devices=devices,
+        batch_size=batch_size,
+        workers=workers,
+        resume=resume,
+        chunk_mode=chunk_mode,
+        recursive=recursive,
+        fmt=fmt,
+        dtype=dtype,
+        progress=progress,
+    )
 
 
 class WhiSQA:
