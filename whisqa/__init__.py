@@ -15,7 +15,7 @@ from whisqa._checkpoints import get_checkpoint_stream
 from whisqa._models.predictors import MultiHeadPredictor, SingleHeadPredictor
 
 __version__ = "0.1.5"
-__all__ = ["predict", "load_model", "WhiSQA"]
+__all__ = ["predict", "load_model", "default_dtype", "WhiSQA"]
 
 _DIMENSIONS = ["mos", "noisiness", "coloration", "discontinuity", "loudness"]
 
@@ -26,15 +26,33 @@ AudioInput = Union[str, os.PathLike, np.ndarray, torch.Tensor]
 
 def _get_device() -> torch.device:
     if torch.cuda.is_available():
-        return torch.device("cuda")
+        return torch.device("cuda", torch.cuda.current_device())
     if torch.backends.mps.is_available():
         return torch.device("mps")
     return torch.device("cpu")
 
 
+def default_dtype(device: Union[str, torch.device, None] = None) -> torch.dtype:
+    """Best encoder dtype for *device*.
+
+    bfloat16 needs Ampere (sm_80) or newer. On Turing and older — e.g. the
+    RTX 2080 Ti (sm_75) — bf16 has no tensor-core support and falls back to a
+    slow emulated path, so float16 is used instead. CPU stays float32 because
+    reduced precision there is slower, not faster.
+    """
+    device = torch.device(device) if device is not None else _get_device()
+    if device.type == "cuda":
+        major, _ = torch.cuda.get_device_capability(device)
+        return torch.bfloat16 if major >= 8 else torch.float16
+    if device.type == "mps":
+        return torch.float16
+    return torch.float32
+
+
 def _load_audio(
     audio: AudioInput,
     sample_rate: Optional[int],
+    assume_sample_rate: Optional[int] = None,
 ) -> tuple:
     """Return ``(waveform, sample_rate)`` with waveform shape ``(1, samples)``."""
     if isinstance(audio, (str, os.PathLike)):
@@ -42,13 +60,20 @@ def _load_audio(
         return torch.from_numpy(data.T), sr
 
     if sample_rate is None:
+        if assume_sample_rate is None:
+            raise ValueError(
+                "sample_rate is required for array/tensor input — the sample rate "
+                "cannot be inferred from a bare array. Pass sample_rate=<Hz>, or "
+                "pass assume_sample_rate=16000 to explicitly opt in to assuming "
+                "16 kHz. (File-path input reads the rate from the file header.)"
+            )
         warnings.warn(
-            "sample_rate was not provided for array/tensor input — assuming 16000 Hz. "
-            "Pass sample_rate explicitly to suppress this warning.",
+            f"sample_rate was not provided for array/tensor input — assuming "
+            f"{assume_sample_rate} Hz because assume_sample_rate was set.",
             UserWarning,
             stacklevel=3,
         )
-        sample_rate = 16000
+        sample_rate = assume_sample_rate
 
     if isinstance(audio, np.ndarray):
         audio = torch.from_numpy(np.asarray(audio, dtype=np.float32))
@@ -70,7 +95,8 @@ def _load_audio(
 
 def load_model(
     model_type: str = "single",
-    dtype: torch.dtype = torch.bfloat16,
+    dtype: Optional[torch.dtype] = None,
+    device: Union[str, torch.device, None] = None,
 ) -> torch.nn.Module:
     """
     Load a WhiSQA model with pre-trained head weights.
@@ -82,14 +108,22 @@ def load_model(
     Args:
         model_type: ``'single'`` for MOS-only, ``'multi'`` for MOS + four
                     P.835 speech quality dimensions.
-        dtype:      Floating-point dtype for the Whisper encoder and head
-                    weights. Defaults to ``torch.bfloat16``, which halves
-                    memory usage with good numerical stability on modern
-                    hardware. Use ``torch.float32`` for maximum compatibility.
+        dtype:      Floating-point dtype for the Whisper encoder. Defaults to
+                    the best choice for the target device (see
+                    :func:`default_dtype`): bfloat16 on Ampere and newer,
+                    float16 on older CUDA cards, float32 on CPU. Pass
+                    ``torch.float32`` for maximum compatibility. The head
+                    always stays float32.
+        device:     Target device, e.g. ``'cuda:1'``. Defaults to the best
+                    available device.
 
     Returns:
-        An ``eval()``-mode model on the best available device.
+        An ``eval()``-mode model on *device*.
     """
+    device = torch.device(device) if device is not None else _get_device()
+    if dtype is None:
+        dtype = default_dtype(device)
+
     if model_type == "single":
         model = SingleHeadPredictor(dtype=dtype)
     elif model_type == "multi":
@@ -99,7 +133,6 @@ def load_model(
             f"Unknown model type {model_type!r}. Choose 'single' or 'multi'."
         )
 
-    device = _get_device()
     stream = get_checkpoint_stream(model_type)
     state_dict = torch.load(stream, map_location=device, weights_only=True)
     model.load_state_dict(state_dict, strict=False)
@@ -117,6 +150,7 @@ def predict(
     sample_rate: Optional[int] = None,
     warn_resample: bool = True,
     model: Optional[torch.nn.Module] = None,
+    assume_sample_rate: Optional[int] = None,
 ) -> dict:
     """
     Predict speech quality scores for an audio signal.
@@ -141,19 +175,26 @@ def predict(
                       precedence. A :class:`UserWarning` is emitted if the
                       two conflict.
         sample_rate:  Sample rate in Hz. Required for array/tensor inputs;
-                      ignored for file paths.
+                      ignored for file paths. Omitting it for an array raises
+                      :class:`ValueError` — see ``assume_sample_rate``.
         warn_resample: Emit a :class:`UserWarning` when audio is not 16 kHz.
                        Pass ``False`` to suppress.
         model:        Pre-loaded model from :func:`load_model`. Use
                       :class:`WhiSQA` for repeated inference instead of
                       managing the model object manually.
+        assume_sample_rate: Opt in to a fallback rate for array/tensor input
+                      when ``sample_rate`` is omitted, e.g.
+                      ``assume_sample_rate=16000``. Off by default: guessing
+                      wrong silently mis-scores the audio (a 44.1 kHz array
+                      read as 16 kHz is pitched down ~2.8x), and a bad score
+                      is worse than a loud failure.
 
     Returns:
         ``dict`` with ``'mos'`` and (for ``model_type='multi'``) the four
         P.835 dimensions ``'noisiness'``, ``'coloration'``, ``'discontinuity'``,
         and ``'loudness'``. All values are on the MOS scale 1–5.
     """
-    waveform, sr = _load_audio(audio, sample_rate)
+    waveform, sr = _load_audio(audio, sample_rate, assume_sample_rate)
 
     if waveform.shape[0] != 1:
         raise ValueError(
@@ -223,15 +264,33 @@ class WhiSQA:
         results = scorer.predict_dir("/path/to/wavs")
     """
 
-    def __init__(self, model_type: str = "single", dtype: torch.dtype = torch.bfloat16):
+    def __init__(
+        self,
+        model_type: str = "single",
+        dtype: Optional[torch.dtype] = None,
+        device: Union[str, torch.device, None] = None,
+    ):
         self.model_type = model_type
-        self._model = load_model(model_type, dtype=dtype)
+        self._model = load_model(model_type, dtype=dtype, device=device)
+
+    @property
+    def model(self) -> torch.nn.Module:
+        return self._model
+
+    @property
+    def device(self) -> torch.device:
+        return next(self._model.parameters()).device
+
+    @property
+    def is_multi(self) -> bool:
+        return isinstance(self._model, MultiHeadPredictor)
 
     def predict(
         self,
         audio: AudioInput,
         sample_rate: Optional[int] = None,
         warn_resample: bool = True,
+        assume_sample_rate: Optional[int] = None,
     ) -> dict:
         """Score a single audio signal. See :func:`predict` for argument details."""
         return predict(
@@ -239,6 +298,7 @@ class WhiSQA:
             sample_rate=sample_rate,
             warn_resample=warn_resample,
             model=self._model,
+            assume_sample_rate=assume_sample_rate,
         )
 
     def predict_dir(
