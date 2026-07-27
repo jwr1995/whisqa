@@ -26,7 +26,9 @@ from torch.utils.data import Dataset
 
 from whisqa._models.whisper_wrapper import N_SAMPLES, SAMPLE_RATE, pad_or_trim
 
-AUDIO_EXTENSIONS = {".wav", ".flac", ".ogg", ".aiff", ".aif", ".au", ".w64", ".mat"}
+# Single source of truth for file discovery, shared with whisqa.predict_dir so
+# that the per-file and batched paths always scan the same set of files.
+AUDIO_EXTENSIONS = {".wav", ".flac", ".ogg", ".aiff", ".aif", ".au", ".w64"}
 
 __all__ = [
     "AudioFileDataset",

@@ -25,7 +25,7 @@ __all__ = [
 
 _DIMENSIONS = ["mos", "noisiness", "coloration", "discontinuity", "loudness"]
 
-_AUDIO_EXTENSIONS = {".wav", ".flac", ".ogg", ".aiff", ".au"}
+from whisqa._data import AUDIO_EXTENSIONS as _AUDIO_EXTENSIONS  # noqa: E402
 
 AudioInput = Union[str, os.PathLike, np.ndarray, torch.Tensor]
 
