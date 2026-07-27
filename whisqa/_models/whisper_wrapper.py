@@ -175,5 +175,9 @@ class WhisperWrapper_encoder(nn.Module):
             )
 
         if self.layer == -1:
-            return torch.stack(list(out.hidden_states), dim=-1)
+            # Return the tuple as-is. Stacking into (B, 1500, 768, 13) would
+            # duplicate the tuple HF already holds (~30 MB/item in bf16) purely
+            # so the caller can collapse it again; callers do the weighted sum
+            # over the tuple instead. See SingleHeadPredictor.forward.
+            return tuple(out.hidden_states)
         return out.hidden_states[self.layer]
