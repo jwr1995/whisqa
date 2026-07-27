@@ -1,4 +1,4 @@
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from functools import lru_cache
 from importlib.resources import as_file, files
 from typing import Optional, Tuple, Union
@@ -92,6 +92,58 @@ def _attention_ctx(device: torch.device):
     return sdpa_kernel([SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH])
 
 
+_REDUCED_PRECISION_FLAGS = (
+    "allow_bf16_reduced_precision_reduction",
+    "allow_fp16_reduced_precision_reduction",
+)
+
+
+@contextmanager
+def _exact_reduction(device: torch.device):
+    """Force fp32 accumulation of cuBLAS split-K partial sums.
+
+    By default PyTorch lets cuBLAS accumulate the partial sums of a split-K
+    matmul in the *input* dtype. Whether a kernel splits K at all depends on
+    the M dimension, which here is the batch size — so at ``B=1`` cuBLAS picks
+    a split-K GEMV that reduces in bfloat16, while at ``B>=2`` it picks a GEMM
+    that reduces in float32. The two give different answers, and the gap grows
+    through the 12 encoder layers: on an RTX 3090 the last hidden state
+    diverged by 2.0e-2 RMS-relative and the final MOS by 5.8e-4 (~0.004 MOS)
+    between ``B=1`` and ``B=8``.
+
+    That is not the batch-composition bug — it does not depend on *which*
+    files share the batch — but it does make a score depend on batch size,
+    which is exactly what the batching work promises it will not do. Pinning
+    the accumulation to float32 makes the encoder bit-identical at every batch
+    size (measured: hidden-state maxdiff 0.0 at layers 1, 6 and 12; final
+    scores agree to 3e-8, i.e. float32 head noise only) and, because the
+    ``B>=2`` path was already accumulating in float32, it does not change any
+    batched result. Indicative cost on an RTX 3090 at B=16: 146.9 ms vs
+    146.6 ms per batch, i.e. inside run-to-run noise.
+
+    Turing (sm_75, float16) cannot be made exact this way — the
+    memory-efficient SDPA kernel also restructures its reduction with the
+    batch dimension — but the flag still tightens it, so it is set for both
+    dtypes.
+    """
+    if device.type != "cuda":
+        yield
+        return
+    matmul = torch.backends.cuda.matmul
+    saved = {
+        name: getattr(matmul, name)
+        for name in _REDUCED_PRECISION_FLAGS
+        if hasattr(matmul, name)
+    }
+    for name in saved:
+        setattr(matmul, name, False)
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            setattr(matmul, name, value)
+
+
 def _load_whisper_encoder(model_name: str, dtype: torch.dtype):
     """Load the Whisper encoder, forcing the SDPA attention kernel.
 
@@ -163,7 +215,7 @@ class WhisperWrapper_encoder(nn.Module):
             data = self.feature_extractor(d_list, sampling_rate=16000, return_tensors="pt")
             data_feats = data.input_features.to(self.device).to(self.dtype)
 
-        with _attention_ctx(self.device):
+        with _attention_ctx(self.device), _exact_reduction(self.device):
             if self.layer is None:
                 out = self.model(input_features=data_feats, return_dict=True)
                 return out[0]
