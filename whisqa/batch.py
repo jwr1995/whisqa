@@ -7,7 +7,7 @@ head emits a MOS score. There is no decoder, no KV cache and no token loop, so
 generation-oriented machinery (vLLM, continuous batching) does not apply.
 Throughput comes from plain fixed-shape batching.
 """
-from typing import Iterator, List, Optional, Sequence, Union
+from typing import List
 
 import torch
 
