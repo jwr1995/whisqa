@@ -413,34 +413,36 @@ class WhiSQA:
             pin_memory=self.device.type == "cuda",
         )
 
-        pending: dict = {}
-        emitted = 0
+        # How many windows each file is expected to contribute. Files that
+        # build_window_index could not open are absent, so they expect 0 and
+        # are skipped rather than blocking the stream behind them.
+        expected: dict = {}
+        for it in items:
+            expected[it.path] = it.n_windows
+
         order = [str(p) for p in paths]
-        by_path: dict = {}
+        seen: dict = {}   # windows processed, successful or not
+        good: dict = {}   # successful rows only
+        emitted = 0
 
         for waves, idx, ok in loader:
             scores = score_waveforms(self._model, waves)
             rows = _rows_to_dicts(scores, self.is_multi)
-            for row, i, good in zip(rows, idx.tolist(), ok.tolist()):
-                if not good:
-                    continue
-                it = items[i]
-                by_path.setdefault(it.path, []).append(row)
+            for row, i, is_ok in zip(rows, idx.tolist(), ok.tolist()):
+                path = items[i].path
+                seen[path] = seen.get(path, 0) + 1
+                if is_ok:
+                    good.setdefault(path, []).append(row)
 
-            # emit any file whose windows are all in
+            # Emit every file whose windows have all been accounted for.
+            # The loader does not shuffle, so this preserves input order.
             while emitted < len(order):
                 p = order[emitted]
-                got = by_path.get(p)
-                expected = 1 if chunk_mode == "first" else None
-                if got is None:
+                if seen.get(p, 0) < expected.get(p, 0):
                     break
-                if expected is None:
-                    expected = next(
-                        (it.n_windows for it in items if it.path == p), 1
-                    )
-                if len(got) < expected:
-                    break
-                yield {"file": p, **_average(got)}
+                rows_p = good.get(p)
+                if rows_p:                      # unreadable files are skipped
+                    yield {"file": p, **_average(rows_p)}
                 emitted += 1
 
     def predict_dir(

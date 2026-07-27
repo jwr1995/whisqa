@@ -154,6 +154,26 @@ class TestPredictBatchAPI:
         for a, b in zip(one_by_one, batched):
             assert abs(a - b) < 1e-3, f"{one_by_one} != {batched}"
 
+    def test_unreadable_file_does_not_stall_the_stream(self, tmp_path):
+        """A corrupt file must be skipped, not block every file after it."""
+        scorer = whisqa.WhiSQA("single")
+        clips = _make_varied_audio(4, seed=21)
+
+        paths = []
+        for i, clip in enumerate(clips):
+            p = tmp_path / f"d{i}.wav"
+            sf.write(str(p), clip, 16000)
+            paths.append(p)
+
+        bad = tmp_path / "d1_broken.wav"
+        bad.write_bytes(b"RIFF____WAVEjunk not really audio")
+        paths.insert(1, bad)
+
+        results = scorer.predict_batch(paths, batch_size=2)
+        files = [r["file"] for r in results]
+        assert str(bad) not in files
+        assert files == [str(p) for p in paths if p != bad]
+
     def test_predict_batch_preserves_order(self, tmp_path):
         scorer = whisqa.WhiSQA("single")
         paths = []
