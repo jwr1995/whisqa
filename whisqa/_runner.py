@@ -25,6 +25,7 @@ the scan root, and finished work is filtered out of the list.
 import json
 import multiprocessing as mp
 import os
+import queue
 import sys
 import time
 from pathlib import Path
@@ -342,6 +343,41 @@ def _split(items: Sequence[WindowIndex], devices: Sequence[str]) -> List[List[Wi
     return out
 
 
+def _collect(q, procs, devices) -> List[tuple]:
+    """Collect one result per worker, without hanging on a died-hard worker.
+
+    A worker killed by the OOM killer or a segfault never reaches its
+    ``result_q.put``, so a plain ``[q.get() for _ in procs]`` would block
+    forever — the worst possible failure mode for an overnight run. Poll
+    instead, and give up once every process has exited without reporting.
+    Work already flushed to that worker's shard is still on disk and is picked
+    up by ``--resume``.
+    """
+    results: List[tuple] = []
+    while len(results) < len(procs):
+        try:
+            results.append(q.get(timeout=5.0))
+        except queue.Empty:
+            if any(p.is_alive() for p in procs):
+                continue
+            reported = {r[0] for r in results}
+            missing = [
+                (i, devices[i], procs[i].exitcode)
+                for i in range(len(procs))
+                if i not in reported
+            ]
+            detail = ", ".join(
+                f"shard{i} on {d} (exit code {c})" for i, d, c in missing
+            )
+            raise RuntimeError(
+                f"Worker process(es) exited without reporting: {detail}. "
+                f"This usually means the process was killed (OOM) or crashed. "
+                f"Completed work is preserved in the shard files — rerun with "
+                f"resume=True to continue."
+            )
+    return results
+
+
 def run_annotation(
     paths_or_dir: Union[str, Path, Sequence[Union[str, Path]]],
     output: Union[str, Path],
@@ -439,7 +475,7 @@ def run_annotation(
             p.start()
             procs.append(p)
 
-        results = [q.get() for _ in procs]
+        results = _collect(q, procs, devices)
         for p in procs:
             p.join()
 

@@ -284,3 +284,37 @@ class TestRunnerEndToEnd:
         assert set(am) == set(bm)
         for k in am:
             assert abs(am[k] - bm[k]) < 1e-3, f"{k}: {am[k]} vs {bm[k]}"
+
+
+class TestWorkerFailureHandling:
+    """A worker that dies without reporting must not hang the parent."""
+
+    def test_collect_raises_when_worker_dies_silently(self):
+        import queue as _q
+
+        from whisqa._runner import _collect
+
+        class DeadProc:
+            exitcode = -9
+
+            def is_alive(self):
+                return False
+
+        empty = _q.Queue()
+        with pytest.raises(RuntimeError, match="without reporting"):
+            _collect(empty, [DeadProc()], ["cuda:0"])
+
+    def test_collect_returns_results_when_workers_report(self):
+        import queue as _q
+
+        from whisqa._runner import _collect
+
+        class LiveProc:
+            exitcode = 0
+
+            def is_alive(self):
+                return False
+
+        q = _q.Queue()
+        q.put((0, 5, 1.0, None))
+        assert _collect(q, [LiveProc()], ["cuda:0"]) == [(0, 5, 1.0, None)]
