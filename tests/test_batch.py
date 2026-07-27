@@ -134,3 +134,33 @@ def whisqa_test_wav(i: int):
     from tests.conftest import CLEAN_WAV, NOISY_WAV
 
     return CLEAN_WAV if i % 2 == 0 else NOISY_WAV
+
+
+@pytest.mark.integration
+class TestPredictBatchAPI:
+    """The public batch API must agree with the per-file API."""
+
+    def test_predict_batch_matches_predict(self, tmp_path):
+        scorer = whisqa.WhiSQA("single")
+        paths = []
+        for i, clip in enumerate(_make_varied_audio(6, seed=11)):
+            p = tmp_path / f"b{i}.wav"
+            sf.write(str(p), clip, 16000)
+            paths.append(p)
+
+        one_by_one = [scorer.predict(p)["mos"] for p in paths]
+        batched = [r["mos"] for r in scorer.predict_batch(paths, batch_size=6)]
+
+        for a, b in zip(one_by_one, batched):
+            assert abs(a - b) < 1e-3, f"{one_by_one} != {batched}"
+
+    def test_predict_batch_preserves_order(self, tmp_path):
+        scorer = whisqa.WhiSQA("single")
+        paths = []
+        for i, clip in enumerate(_make_varied_audio(5, seed=12)):
+            p = tmp_path / f"c{i}.wav"
+            sf.write(str(p), clip, 16000)
+            paths.append(p)
+
+        results = scorer.predict_batch(paths, batch_size=2)
+        assert [r["file"] for r in results] == [str(p) for p in paths]

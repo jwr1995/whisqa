@@ -4,7 +4,7 @@ import os
 import sys
 import warnings
 from pathlib import Path
-from typing import List, Optional, Union
+from typing import Iterator, List, Optional, Sequence, Union
 
 import numpy as np
 import soundfile as sf
@@ -15,7 +15,12 @@ from whisqa._checkpoints import get_checkpoint_stream
 from whisqa._models.predictors import MultiHeadPredictor, SingleHeadPredictor
 
 __version__ = "0.1.5"
-__all__ = ["predict", "load_model", "default_dtype", "WhiSQA"]
+__all__ = [
+    "predict",
+    "load_model",
+    "default_dtype",
+    "WhiSQA",
+]
 
 _DIMENSIONS = ["mos", "noisiness", "coloration", "discontinuity", "loudness"]
 
@@ -238,6 +243,16 @@ def predict(
         return {"mos": round(score.item() * 5, 4)}
 
 
+def _average(rows: List[dict]) -> dict:
+    """Mean each score key across a file's 30 s windows."""
+    if len(rows) == 1:
+        return dict(rows[0])
+    keys = rows[0].keys()
+    out = {k: round(sum(r[k] for r in rows) / len(rows), 4) for k in keys}
+    out["n_windows"] = len(rows)
+    return out
+
+
 class WhiSQA:
     """
     Stateful WhiSQA scorer that keeps the model in memory between calls.
@@ -301,11 +316,102 @@ class WhiSQA:
             assume_sample_rate=assume_sample_rate,
         )
 
+    # ------------------------------------------------------------------ #
+    # Batched inference                                                    #
+    # ------------------------------------------------------------------ #
+
+    def predict_batch(
+        self,
+        paths: Sequence[Union[str, Path]],
+        batch_size: int = 16,
+        workers: Optional[int] = None,
+        chunk_mode: str = "first",
+    ) -> List[dict]:
+        """Score a list of files in batches on this scorer's device.
+
+        Results are returned in the same order as *paths*. Because every input
+        is padded to a fixed 30 s, batching is a pure throughput win with no
+        effect on the scores — see ``tests/test_batch.py``.
+
+        Args:
+            paths:      Audio file paths.
+            batch_size: Items per forward pass.
+            workers:    DataLoader worker processes. ``None`` picks a default.
+            chunk_mode: ``'first'`` scores only the first 30 s of each file
+                        (warning if longer); ``'windows'`` scores every 30 s
+                        window and averages them per file.
+        """
+        return list(
+            self.predict_iter(
+                paths, batch_size=batch_size, workers=workers, chunk_mode=chunk_mode
+            )
+        )
+
+    def predict_iter(
+        self,
+        paths: Sequence[Union[str, Path]],
+        batch_size: int = 16,
+        workers: Optional[int] = None,
+        chunk_mode: str = "first",
+    ) -> Iterator[dict]:
+        """Streaming form of :meth:`predict_batch`.
+
+        Yields one dict per file as soon as its batch completes, so a caller
+        can write results incrementally instead of buffering the whole run.
+        """
+        from whisqa._data import build_window_index, make_loader
+        from whisqa.batch import _rows_to_dicts, score_waveforms
+
+        paths = [Path(p) for p in paths]
+        if not paths:
+            return
+
+        items = build_window_index(paths, chunk_mode=chunk_mode)
+        loader = make_loader(
+            items,
+            batch_size=batch_size,
+            workers=workers,
+            pin_memory=self.device.type == "cuda",
+        )
+
+        pending: dict = {}
+        emitted = 0
+        order = [str(p) for p in paths]
+        by_path: dict = {}
+
+        for waves, idx, ok in loader:
+            scores = score_waveforms(self._model, waves)
+            rows = _rows_to_dicts(scores, self.is_multi)
+            for row, i, good in zip(rows, idx.tolist(), ok.tolist()):
+                if not good:
+                    continue
+                it = items[i]
+                by_path.setdefault(it.path, []).append(row)
+
+            # emit any file whose windows are all in
+            while emitted < len(order):
+                p = order[emitted]
+                got = by_path.get(p)
+                expected = 1 if chunk_mode == "first" else None
+                if got is None:
+                    break
+                if expected is None:
+                    expected = next(
+                        (it.n_windows for it in items if it.path == p), 1
+                    )
+                if len(got) < expected:
+                    break
+                yield {"file": p, **_average(got)}
+                emitted += 1
+
     def predict_dir(
         self,
         directory: Union[str, Path],
         recursive: bool = True,
         warn_resample: bool = True,
+        batch_size: int = 1,
+        workers: Optional[int] = None,
+        chunk_mode: str = "first",
     ) -> List[dict]:
         """
         Score every audio file in *directory*.
@@ -317,6 +423,12 @@ class WhiSQA:
             directory:    Path to a directory.
             recursive:    If ``True`` (default), search sub-directories too.
             warn_resample: Passed through to :meth:`predict` for each file.
+            batch_size:   Items per forward pass. Defaults to ``1`` to preserve
+                          the original per-file semantics (including the
+                          per-file skip-on-error behaviour). Raise it — or use
+                          :meth:`predict_batch` — for mass annotation.
+            workers:      DataLoader workers when ``batch_size > 1``.
+            chunk_mode:   ``'first'`` (default) or ``'windows'``.
 
         Returns:
             List of result dicts, each with an extra ``'file'`` key containing
@@ -339,6 +451,14 @@ class WhiSQA:
                 stacklevel=2,
             )
             return []
+
+        if batch_size > 1 or chunk_mode != "first":
+            return self.predict_batch(
+                files,
+                batch_size=batch_size,
+                workers=workers,
+                chunk_mode=chunk_mode,
+            )
 
         results = []
         for f in files:
