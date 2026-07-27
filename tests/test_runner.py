@@ -318,3 +318,18 @@ class TestWorkerFailureHandling:
         q = _q.Queue()
         q.put((0, 5, 1.0, None))
         assert _collect(q, [LiveProc()], ["cuda:0"]) == [(0, 5, 1.0, None)]
+
+
+class TestCsvRoundTrip:
+    def test_numeric_filename_stays_a_string(self, tmp_path):
+        """CSV reads everything back as text; 'file' must not be coerced."""
+        out = tmp_path / "out.csv"
+        shard_path(out, 0).write_text(
+            '{"_key": "1234", "file": "1234", "mos": 3.5}\n'
+        )
+        merge_shards(out, 1, fmt="csv")
+        merge_shards(out, 1, fmt="csv")   # re-merge folds the CSV back in
+        text = out.read_text()
+        assert "1234" in text
+        rows = [r for r in text.splitlines() if r and not r.startswith("file")]
+        assert rows[0].split(",")[0] == "1234"

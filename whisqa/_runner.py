@@ -159,7 +159,11 @@ def merge_shards(
         f = rec.get("file")
         if not f:
             continue
-        rec = {k: _maybe_num(v) for k, v in rec.items() if v not in ("", None)}
+        rec = {
+            k: (v if k == "file" else _maybe_num(v))
+            for k, v in rec.items()
+            if v not in ("", None)
+        }
         key = f if "window" not in rec else f"{f}#{rec['window']}"
         rec["_key"] = key
         records[key] = rec
