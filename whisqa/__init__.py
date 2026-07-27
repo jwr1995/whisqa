@@ -369,8 +369,10 @@ class WhiSQA:
         """Score a list of files in batches on this scorer's device.
 
         Results are returned in the same order as *paths*. Because every input
-        is padded to a fixed 30 s, batching is a pure throughput win with no
-        effect on the scores — see ``tests/test_batch.py``.
+        is padded to a fixed 30 s, no item can influence another: a file's
+        score is bit-identical whatever else shares its batch. Batch *size* is
+        also exact on Ampere and newer; on Turing in float16 it moves by up to
+        7.4e-5 (0.0004 MOS). See ``tests/test_batch.py``.
 
         Args:
             paths:      Audio file paths.
