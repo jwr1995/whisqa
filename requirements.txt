@@ -1,6 +1,10 @@
-numpy==1.24.4
-torch==2.1.0
-torchaudio==2.1.0
-torchinfo==1.8.0
-transformers==4.35.0
-soundfile
+numpy>=1.24
+torch>=2.1
+torchaudio>=2.1
+torchinfo>=1.8
+# 4.40+ : `attn_implementation` support for Whisper (added in 4.36, stable by
+# 4.40). On 4.35 the encoder falls back to eager attention, which materialises
+# a (B, 12, 1500, 1500) attention-score tensor in every one of the 12 encoder
+# layers (~54 MB per item per layer in bf16) and caps the usable batch size.
+transformers>=4.40
+soundfile>=0.12

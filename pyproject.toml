@@ -30,7 +30,7 @@ classifiers = [
 dependencies = [
     "torch>=2.0",
     "torchaudio>=2.0",
-    "transformers>=4.35",
+    "transformers>=4.40",
     "numpy>=1.24",
     "soundfile>=0.12",
 ]

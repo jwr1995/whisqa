@@ -1,6 +1,7 @@
+from contextlib import nullcontext
 from functools import lru_cache
 from importlib.resources import as_file, files
-from typing import Optional, Union
+from typing import Optional, Tuple, Union
 
 import numpy as np
 import torch
@@ -57,9 +58,65 @@ def log_mel_spectrogram(
     filters = mel_filters(audio.device, n_mels)
     mel_spec = filters @ magnitudes
     log_spec = torch.clamp(mel_spec, min=1e-10).log10()
-    log_spec = torch.maximum(log_spec, log_spec.max() - 8.0)
+    # The -80 dB floor must be computed PER ITEM. Using a scalar `.max()` over
+    # the whole tensor makes the floor depend on the loudest item in the batch,
+    # so every score would change with batch composition. `amax` over the last
+    # two dims keeps this exactly batch-1-equivalent for any batch size.
+    log_spec = torch.maximum(log_spec, log_spec.amax(dim=(-2, -1), keepdim=True) - 8.0)
     log_spec = (log_spec + 4.0) / 4.0
     return log_spec
+
+
+try:
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    _HAS_SDPA_KERNEL = True
+except ImportError:  # torch < 2.1
+    _HAS_SDPA_KERNEL = False
+
+
+def _attention_ctx(device: torch.device):
+    """Restrict the SDPA backend where the default dispatch would fail.
+
+    On pre-Ampere CUDA cards (e.g. the RTX 2080 Ti, sm_75) the FlashAttention
+    kernel is unavailable and SDPA raises "FlashAttention only supports Ampere
+    GPUs or newer" rather than falling back. Selecting the memory-efficient
+    backend explicitly keeps those cards working; it still avoids materialising
+    the (B, 12, 1500, 1500) score tensor that eager attention would build.
+    """
+    if not _HAS_SDPA_KERNEL or device.type != "cuda":
+        return nullcontext()
+    major, _ = torch.cuda.get_device_capability(device)
+    if major >= 8:
+        return nullcontext()  # Flash is supported and fastest here
+    return sdpa_kernel([SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH])
+
+
+def _load_whisper_encoder(model_name: str, dtype: torch.dtype):
+    """Load the Whisper encoder, forcing the SDPA attention kernel.
+
+    Eager attention materialises a ``(B, n_head, 1500, 1500)`` score tensor in
+    every one of the 12 encoder layers (~54 MB per item per layer in bf16),
+    which is what caps the usable batch size. SDPA's memory-efficient backend
+    never materialises it and works on sm_75 as well as sm_86.
+
+    ``attn_implementation`` requires transformers >= 4.36 for Whisper, and
+    transformers >= 5 renamed ``torch_dtype`` to ``dtype``; both spellings are
+    tried so the package works across the supported range.
+    """
+    for dtype_kw in ("dtype", "torch_dtype"):
+        try:
+            return WhisperModel.from_pretrained(
+                model_name,
+                attn_implementation="sdpa",
+                **{dtype_kw: dtype},
+            ).encoder
+        except TypeError:
+            continue
+    # Last resort: no dtype kwarg accepted at all — load then cast.
+    return WhisperModel.from_pretrained(
+        model_name, attn_implementation="sdpa"
+    ).encoder.to(dtype)
 
 
 class WhisperWrapper_encoder(nn.Module):
@@ -82,10 +139,21 @@ class WhisperWrapper_encoder(nn.Module):
                 "openai/whisper-small"
             )
         model_name = pretrained_model or "openai/whisper-small"
-        self.model = WhisperModel.from_pretrained(model_name, torch_dtype=dtype).encoder
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.model = _load_whisper_encoder(model_name, dtype)
 
-    def forward(self, data: torch.Tensor) -> torch.Tensor:
+    @property
+    def device(self) -> torch.device:
+        """Live device of the encoder weights.
+
+        Derived from the parameters rather than cached at construction time:
+        a cached ``"cuda"`` string always resolves to ``cuda:0``, so
+        ``model.to("cuda:1")`` would put weights on GPU 1 and inputs on GPU 0.
+        """
+        return next(self.model.parameters()).device
+
+    def forward(
+        self, data: torch.Tensor
+    ) -> Union[torch.Tensor, Tuple[torch.Tensor, ...]]:
         if self.use_feat_extractor:
             data_padded = pad_or_trim(data, length=N_SAMPLES).to(self.device)
             # STFT requires float32; cast to encoder dtype afterwards
@@ -95,20 +163,17 @@ class WhisperWrapper_encoder(nn.Module):
             data = self.feature_extractor(d_list, sampling_rate=16000, return_tensors="pt")
             data_feats = data.input_features.to(self.device).to(self.dtype)
 
-        if self.layer is None:
-            out = self.model(input_features=data_feats, return_dict=True)
-            return out[0]
-        elif self.layer == -1:
+        with _attention_ctx(self.device):
+            if self.layer is None:
+                out = self.model(input_features=data_feats, return_dict=True)
+                return out[0]
+
             out = self.model(
                 input_features=data_feats,
                 return_dict=True,
                 output_hidden_states=True,
             )
+
+        if self.layer == -1:
             return torch.stack(list(out.hidden_states), dim=-1)
-        else:
-            out = self.model(
-                input_features=data_feats,
-                return_dict=True,
-                output_hidden_states=True,
-            )
-            return out.hidden_states[self.layer]
+        return out.hidden_states[self.layer]
