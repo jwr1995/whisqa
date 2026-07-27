@@ -101,6 +101,11 @@ whisqa /data/speech --batch-size 32 --devices cuda:0,cuda:1 \
 shapes are static and results are batch-size- and batch-composition-independent;
 this is enforced by a regression test (`tests/test_batch.py`).
 
+**Paths in the output** are relative to the scanned directory (e.g.
+`spk1/utt003.wav`), which keeps a result file portable and lets `--resume`
+match work items even if the corpus is mounted elsewhere. `WhiSQA.predict_dir`
+and `predict_batch` return absolute paths, as before.
+
 **Resumability.** Each GPU process appends to its own `scores.jsonl.shard<i>`,
 which are merged at the end. If a run is killed, rerun the same command with
 `--resume`: completed items are skipped, and a half-written trailing line is
