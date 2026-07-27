@@ -30,13 +30,42 @@ waveform (B, T) → pad_or_trim to exactly 480,000 samples (30 s)
 
 ## Batching invariants
 
-**Any batched path must produce results identical to batch=1.** The regression test scoring the same files at B=1 and B=8 and asserting `allclose` is the guard for the whole batching effort — keep it and run it after any change to the encoder wrapper or the feature extraction.
+**Any batched path must produce results identical to batch=1.** `tests/test_batch.py` is the guard for the whole batching effort — run it after any change to the encoder wrapper or the feature extraction.
 
-The specific hazard: mel normalisation must use a **per-item** max, not a global one. A scalar `log_spec.max()` over the whole tensor makes the −80 dB dynamic-range floor depend on the loudest file in the batch, so scores become a function of batch composition and are non-deterministic across runs with different batch boundaries. Use `amax(dim=(-2,-1), keepdim=True)`.
+Two *separate* hazards live here. Do not conflate them; they have different signatures and different achievable tolerances.
 
-Measured, on real 16 kHz speech: the global-max version drifted up to **0.19 MOS** on a single file between B=1 and B=8. After the fix, B=1 vs B=8 agree to **2.4e-7** on the 3090. Fixed in `log_mel_spectrogram`; `tests/test_batch.py` is the guard.
+### 1. Batch-composition dependence (a real bug, now exact)
 
-Note fp16 is looser than bf16 here: on the 2080 Ti the same B=1 vs B=8 check agrees to ~3.8e-4 rather than ~1e-7. That is float16 reduction-order noise, not the batch-composition bug — it does not vary with *which* files share the batch. Keep the equivalence tolerance at 1e-4 and run the gate on `cuda:0`.
+Mel normalisation must use a **per-item** max, not a global one. A scalar `log_spec.max()` over the whole tensor makes the −80 dB dynamic-range floor depend on the loudest file in the batch, so scores become a function of batch composition and are non-deterministic across runs with different batch boundaries. Use `amax(dim=(-2,-1), keepdim=True)`.
+
+Measured on this branch by reverting the fix: a single probe file moves by up to **1.2e-1** (0.6 MOS) at a *fixed* batch size purely by changing its neighbours' levels. With the fix, the same probe is **bit-identical** (spread 0.0) across eight randomised compositions on both GPUs, in bf16 and fp16.
+
+**This is the discriminating test.** Composition dependence moves a score when the neighbours change; reduction-order noise does not. If you are unsure which you are looking at, hold the batch size fixed and vary only the neighbours.
+
+### 2. Batch-size-dependent arithmetic (floating point, now bounded)
+
+Different batch sizes can select different GEMM kernels. One instance of this was large enough to matter and is fixed:
+
+**cuBLAS split-K accumulated in bf16.** PyTorch defaults `torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction` to `True`, which lets cuBLAS accumulate split-K partial sums in the input dtype. Whether a kernel splits K depends on M — here the batch size — so `B=1` took a split-K GEMV reducing in bf16 while `B>=2` took a GEMM reducing in fp32. The gap compounded through the 12 encoder layers (2.0e-2 RMS-relative at the last hidden state) and surfaced as **5.8e-4 (~0.004 MOS)** between `B=1` and `B=8`. `_exact_reduction` in `_models/whisper_wrapper.py` pins both the bf16 and fp16 flags to `False` around the encoder forward. That makes the encoder bit-identical at every batch size on sm_86, **does not change any `B>=2` result** (the fast path was already reducing in fp32), and cost nothing measurable — 146.9 ms vs 146.6 ms per batch of 16 on the 3090, inside run-to-run noise.
+
+Current measured worst-case spread over `B` in {1,2,4,8,16}, same files:
+
+| device | dtype | worst pair |
+|---|---|---|
+| 3090 (sm_86) | float32 | 5.7e-7 |
+| 3090 (sm_86) | bfloat16 | 6.0e-8 |
+| 2080 Ti (sm_75) | float16 | 7.4e-5 (0.0004 MOS) |
+
+Turing cannot be made exact — the memory-efficient SDPA kernel restructures its reduction with the batch dimension too — so the fp16 tolerance is set to one fp16 ulp at the output magnitude (2^-10 × 0.3 ≈ 3e-4). Tolerances live in `_BATCH_SIZE_ATOL` in `tests/test_batch.py` with the derivation.
+
+### Correction to earlier notes in this file
+
+An earlier revision of this file claimed "after the fix, B=1 vs B=8 agree to **2.4e-7** on the 3090" and that fp16 on the 2080 Ti was the looser case at ~3.8e-4. **That had it backwards and the tolerance derived from it (1e-4) was mis-calibrated.** 2.4e-7 is float32-level agreement; the shipped configuration runs the encoder in bf16, where a value near 0.3 is quantised in steps of 2.3e-3, so 2.4e-7 was never a property of the bf16 path. It was most likely a cuBLAS kernel-selection coincidence under the older torch 2.8.0+cu128 environment — when the same kernel happens to be chosen for `B=1` and `B=8` the encoder is bit-identical and only fp32 head noise remains, which is exactly that order. Re-resolving to torch 2.13.0+cu130 changed the heuristic, the `B=1` case started taking split-K, and the gate began failing at 3.2e-4.
+
+Two lessons worth keeping:
+
+- **Do not calibrate a tolerance from an observed number without checking it against the precision of the dtype it was measured in.** A tolerance tighter than the dtype's own resolution is measuring kernel dispatch, not correctness, and will break on any toolchain bump.
+- **Verify the dtype under test.** The suspicion here was that `load_model` was silently staying in fp32; it was not — `default_dtype('cuda:0')` returns bf16, `load_model` honours it, and the encoder parameters *and* activations are genuinely bf16. Confirm before theorising.
 
 ## Hardware
 

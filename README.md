@@ -98,8 +98,22 @@ whisqa /data/speech --batch-size 32 --devices cuda:0,cuda:1 \
 ```
 
 **Batching does not change scores.** Every input is padded to exactly 30 s, so
-shapes are static and results are batch-size- and batch-composition-independent;
-this is enforced by a regression test (`tests/test_batch.py`).
+shapes are static and no item can influence another. Concretely, and enforced by
+`tests/test_batch.py`:
+
+* **Batch composition is exact.** A file's score is bit-identical no matter
+  which other files share its batch, or where it sits in the batch. This is the
+  guarantee that matters for a corpus run, and it holds on every supported
+  device and dtype.
+* **Batch size is exact on Ampere and newer** (bf16 or fp32): scores agree
+  across `batch_size` 1–16 to 6e-8, which is float32 rounding in the prediction
+  head.
+* **On Turing (`sm_75`, fp16) batch size is not bit-exact**: scores move by up
+  to 7.4e-5 (0.0004 MOS) between batch sizes, because the memory-efficient
+  attention kernel reduces in a different order for a different batch
+  dimension. That is well inside one representable fp16 step and far below the
+  model's own accuracy, but it is not zero. Pass `--dtype float32` if you need
+  bit-comparable numbers on a Turing card.
 
 **Paths in the output** are relative to the scanned directory (e.g.
 `spk1/utt003.wav`), which keeps a result file portable and lets `--resume`
