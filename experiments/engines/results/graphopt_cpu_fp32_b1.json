@@ -1,0 +1,55 @@
+{
+  "stack13": {
+    "total_nodes": 392,
+    "n_graph_outputs": 1,
+    "top_ops": {
+      "Reshape": 144,
+      "Gemm": 60,
+      "Transpose": 49,
+      "MatMul": 36,
+      "Add": 24,
+      "LayerNormalization": 24,
+      "Gelu": 14,
+      "Unsqueeze": 13,
+      "Mul": 12,
+      "Softmax": 12,
+      "Conv": 2,
+      "SkipLayerNormalization": 1,
+      "Concat": 1
+    }
+  },
+  "multi13": {
+    "total_nodes": 378,
+    "n_graph_outputs": 13,
+    "top_ops": {
+      "Reshape": 144,
+      "Gemm": 60,
+      "Transpose": 49,
+      "MatMul": 36,
+      "Add": 24,
+      "LayerNormalization": 24,
+      "Gelu": 14,
+      "Mul": 12,
+      "Softmax": 12,
+      "Conv": 2,
+      "SkipLayerNormalization": 1
+    }
+  },
+  "fused": {
+    "total_nodes": 403,
+    "n_graph_outputs": 1,
+    "top_ops": {
+      "Reshape": 144,
+      "Gemm": 60,
+      "Transpose": 49,
+      "Add": 36,
+      "MatMul": 36,
+      "Mul": 25,
+      "LayerNormalization": 24,
+      "Gelu": 14,
+      "Softmax": 12,
+      "Conv": 2,
+      "SkipLayerNormalization": 1
+    }
+  }
+}
