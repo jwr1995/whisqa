@@ -1,16 +1,31 @@
 """
 Batch-equivalence regression tests.
 
-The whole point of batching this model is that a score must not depend on
-which other files happened to share its batch. These tests are the gate: they
-score the same real audio at batch=1 and at batch>1 and require the results to
-match. They are marked ``integration`` because they need the real Whisper
-encoder.
+The whole point of batching this model is that a score must not depend on how
+the work was divided into batches. These tests are the gate: they score the
+same audio at several batch sizes and in several batch *compositions* and
+require the results to match. They are marked ``integration`` because they
+need the real Whisper encoder.
 
-Historical note — the bug these guard against: ``log_mel_spectrogram`` applied
-its -80 dB floor with a scalar ``log_spec.max()`` over the whole tensor. At
-batch=1 that is per-item and matches OpenAI Whisper; at batch=N the floor was
-set by the loudest file in the batch, shifting scores by up to ~0.19 MOS.
+Two distinct hazards are guarded here, and they have different signatures and
+different tolerances.
+
+**1. Batch-composition dependence — a correctness bug, guarded exactly.**
+``log_mel_spectrogram`` used to apply its -80 dB floor with a scalar
+``log_spec.max()`` over the whole tensor. At batch=1 that is per-item and
+matches OpenAI Whisper; at batch=N the floor was set by the loudest file in
+the batch. Measured on this branch, reverting the fix moves a single file's
+score by up to **1.2e-1** (0.6 MOS) purely by changing its neighbours. With
+the ``amax(dim=(-2,-1))`` fix in place the same probe is **bit-identical**
+across every composition tried, on both GPUs. So this is asserted at 1e-6 —
+five orders of magnitude below the bug it is there to catch.
+
+**2. Batch-size-dependent arithmetic — floating-point noise, bounded.**
+Different batch sizes can select different GEMM kernels, so reductions happen
+in a different order. This is bounded, not eliminated, and the bound depends
+on the encoder dtype; see ``_BATCH_SIZE_ATOL`` for the derivation. Note that
+this is *not* composition dependence: at a fixed batch size the answer is
+exact regardless of which files share the batch, which is what test 1 checks.
 """
 import numpy as np
 import pytest
@@ -19,6 +34,49 @@ import torch
 
 import whisqa
 from whisqa._models.whisper_wrapper import N_SAMPLES, pad_or_trim
+
+# --------------------------------------------------------------------------- #
+# Tolerances
+# --------------------------------------------------------------------------- #
+
+# Same file, same batch size, different neighbours. This must be exact: the
+# per-item mel floor makes each item's features independent of the rest of the
+# batch, and every kernel below it sees the same shapes. Measured spread over
+# 8 randomised compositions (neighbour levels spanning 10^-3..10^2, probe at a
+# randomised position in the batch): 0.0 on both the RTX 3090 (bf16) and the
+# RTX 2080 Ti (fp16). 1e-6 is a token allowance, not a fitted value.
+_COMPOSITION_ATOL = 1e-6
+
+# Same file, *different* batch size. Bounded per encoder dtype:
+#
+#   float32   — measured worst pair over B in {1,2,4,8,16}: 5.7e-7 (RTX 3090).
+#   bfloat16  — 5.96e-08 (RTX 3090). ``_exact_reduction`` in
+#               ``whisqa._models.whisper_wrapper`` pins cuBLAS split-K partial
+#               sums to float32, which makes the encoder bit-identical at every
+#               batch size, so all that is left is the float32 head reducing
+#               over the batch dimension. Without that guard the same figure is
+#               5.8e-4, so this assertion is also the regression test for it.
+#   float16   — 7.4e-05 (RTX 2080 Ti, sm_75). Turing cannot be made exact: the
+#               memory-efficient SDPA kernel restructures its reduction with the
+#               batch dimension and accumulates in fp16. The bound is set to one
+#               fp16 ulp at the observed output magnitude — eps(fp16) = 2**-10 =
+#               9.77e-4, scores sit around 0.3, so 9.77e-4 * 0.3 = 2.9e-4 — i.e.
+#               "the two answers are within one representable fp16 step of each
+#               other", which is the tightest claim fp16 supports.
+#
+# Every one of these is at least two orders of magnitude below the ~1e-1 that
+# the batch-composition bug produced, so widening for fp16 does not blind the
+# gate to the bug it exists to catch.
+_BATCH_SIZE_ATOL = {
+    torch.float32: 1e-5,
+    torch.bfloat16: 1e-5,
+    torch.float16: 3e-4,
+}
+
+
+def batch_size_atol(model) -> float:
+    """Batch-size tolerance for *model*, keyed on its encoder dtype."""
+    return _BATCH_SIZE_ATOL[model.feat_extract.dtype]
 
 
 def _make_varied_audio(n: int, seed: int = 0):
@@ -50,46 +108,85 @@ def batch_model():
 
 def _stack(clips, device):
     return torch.stack(
-        [pad_or_trim(torch.from_numpy(c), length=N_SAMPLES) for c in clips]
+        [
+            pad_or_trim(
+                torch.from_numpy(np.ascontiguousarray(c, dtype=np.float32)),
+                length=N_SAMPLES,
+            )
+            for c in clips
+        ]
     ).to(device)
 
 
+def _score(model, clips, batch_size):
+    """Score *clips* in chunks of *batch_size*, returned in input order."""
+    device = next(model.parameters()).device
+    batch = _stack(clips, device)
+    with torch.inference_mode():
+        return torch.cat(
+            [model(batch[i : i + batch_size]) for i in range(0, len(clips), batch_size)]
+        ).flatten().float()
+
+
 @pytest.mark.integration
-class TestBatchEquivalence:
-    """Scores must be invariant to batch size and batch composition."""
+class TestBatchComposition:
+    """The gate. A score must not depend on which files share its batch."""
+
+    def test_composition_does_not_change_a_score(self, batch_model):
+        """One probe file, fixed batch size, eight different sets of neighbours.
+
+        Neighbour levels span five orders of magnitude and the probe sits at a
+        different position in the batch each time. This is the exact signature
+        of the mel-floor bug: it moves the probe's score when the neighbours
+        change, whereas reduction-order noise does not.
+        """
+        probe = _make_varied_audio(1, seed=99)[0]
+        pool = _make_varied_audio(30, seed=7)
+        rng = np.random.default_rng(3)
+
+        scores = []
+        for _ in range(8):
+            idx = rng.choice(len(pool), 7, replace=False)
+            scale = float(10.0 ** rng.uniform(-3, 2))
+            items = [probe] + [pool[i] * scale for i in idx]
+            order = rng.permutation(8)
+            s = _score(batch_model, [items[i] for i in order], 8)
+            scores.append(s[int(np.argsort(order)[0])].item())
+
+        spread = max(scores) - min(scores)
+        assert spread < _COMPOSITION_ATOL, (
+            f"the same file scored {scores} depending only on which files "
+            f"shared its batch (spread {spread:.3e}); batch composition must "
+            "not affect a score"
+        )
+
+    def test_composition_does_not_change_a_score_loud_vs_quiet(self, batch_model):
+        """The narrow, deterministic version of the above."""
+        clips = _make_varied_audio(8, seed=3)
+        probe = clips[0]
+
+        loud = _score(batch_model, [probe] + [c * 8.0 for c in clips[1:4]], 4)[0]
+        quiet = _score(batch_model, [probe] + [c * 0.01 for c in clips[1:4]], 4)[0]
+
+        assert abs(loud.item() - quiet.item()) < _COMPOSITION_ATOL, (
+            f"same file scored {loud.item()} among loud neighbours but "
+            f"{quiet.item()} among quiet ones"
+        )
+
+
+@pytest.mark.integration
+class TestBatchSizeEquivalence:
+    """Scores must be invariant to batch size, to within the dtype's precision."""
 
     def test_batch8_matches_batch1_synthetic(self, batch_model):
         clips = _make_varied_audio(8)
-        device = next(batch_model.parameters()).device
-        batch = _stack(clips, device)
+        one = _score(batch_model, clips, 1)
+        eight = _score(batch_model, clips, 8)
 
-        with torch.inference_mode():
-            one = torch.cat(
-                [batch_model(batch[i : i + 1]) for i in range(len(clips))]
-            ).flatten()
-            eight = batch_model(batch).flatten()
-
-        assert torch.allclose(one, eight, atol=1e-4, rtol=0), (
+        atol = batch_size_atol(batch_model)
+        assert torch.allclose(one, eight, atol=atol, rtol=0), (
             f"batch=1 {one.tolist()} != batch=8 {eight.tolist()} "
-            f"(max diff {(one - eight).abs().max().item():.3e})"
-        )
-
-    def test_batch_composition_does_not_matter(self, batch_model):
-        """The same file scored alongside loud vs quiet neighbours must agree."""
-        clips = _make_varied_audio(8, seed=3)
-        device = next(batch_model.parameters()).device
-        probe = clips[0]
-
-        loud = [probe] + [c * 8.0 for c in clips[1:4]]
-        quiet = [probe] + [c * 0.01 for c in clips[1:4]]
-
-        with torch.inference_mode():
-            s_loud = batch_model(_stack(loud, device)).flatten()[0]
-            s_quiet = batch_model(_stack(quiet, device)).flatten()[0]
-
-        assert torch.allclose(s_loud, s_quiet, atol=1e-4, rtol=0), (
-            f"same file scored {s_loud.item()} among loud neighbours but "
-            f"{s_quiet.item()} among quiet ones"
+            f"(max diff {(one - eight).abs().max().item():.3e}, atol {atol:.1e})"
         )
 
     def test_real_files_batch1_vs_batch8(self, batch_model, tmp_path):
@@ -104,29 +201,52 @@ class TestBatchEquivalence:
             sf.write(str(p), data, sr)
             paths.append(p)
 
-        device = next(batch_model.parameters()).device
         clips = [sf.read(str(p), dtype="float32")[0] for p in paths]
-        batch = _stack(clips, device)
+        one = _score(batch_model, clips, 1)
+        eight = _score(batch_model, clips, 8)
 
-        with torch.inference_mode():
-            one = torch.cat([batch_model(batch[i : i + 1]) for i in range(8)]).flatten()
-            eight = batch_model(batch).flatten()
-
-        assert torch.allclose(one, eight, atol=1e-4, rtol=0), (
-            f"max diff {(one - eight).abs().max().item():.3e}"
+        atol = batch_size_atol(batch_model)
+        assert torch.allclose(one, eight, atol=atol, rtol=0), (
+            f"max diff {(one - eight).abs().max().item():.3e}, atol {atol:.1e}"
         )
 
     @pytest.mark.parametrize("bs", [2, 4, 16])
     def test_various_batch_sizes(self, batch_model, bs):
         clips = _make_varied_audio(bs, seed=bs)
+        one = _score(batch_model, clips, 1)
+        many = _score(batch_model, clips, bs)
+
+        atol = batch_size_atol(batch_model)
+        assert torch.allclose(one, many, atol=atol, rtol=0), (
+            f"max diff {(one - many).abs().max().item():.3e}, atol {atol:.1e}"
+        )
+
+    def test_encoder_is_bit_exact_across_batch_sizes(self, batch_model):
+        """The direct regression test for ``_exact_reduction``.
+
+        With cuBLAS left to accumulate split-K partial sums in bfloat16, a
+        batch of 1 takes a split-K GEMV and a batch of 4 does not, so the two
+        disagree — by 2.0e-2 RMS-relative at the last hidden state, which is
+        what leaked 5.8e-4 (~0.004 MOS) into the score. Pinned to float32
+        accumulation the encoder is bit-identical.
+
+        Skipped below sm_80: on Turing the memory-efficient SDPA kernel also
+        varies its reduction with the batch dimension and cannot be pinned.
+        """
         device = next(batch_model.parameters()).device
-        batch = _stack(clips, device)
+        if device.type != "cuda" or torch.cuda.get_device_capability(device)[0] < 8:
+            pytest.skip("bit-exactness across batch sizes needs sm_80 or newer")
 
+        batch = _stack(_make_varied_audio(4, seed=5), device)
         with torch.inference_mode():
-            one = torch.cat([batch_model(batch[i : i + 1]) for i in range(bs)]).flatten()
-            many = batch_model(batch).flatten()
+            one = batch_model.feat_extract(batch[0:1])
+            four = batch_model.feat_extract(batch[0:4])
 
-        assert torch.allclose(one, many, atol=1e-4, rtol=0)
+        for i, (a, b) in enumerate(zip(one, four)):
+            assert torch.equal(a[0], b[0]), (
+                f"encoder hidden state {i} differs between batch=1 and batch=4 "
+                f"by {(a[0].float() - b[0].float()).abs().max().item():.3e}"
+            )
 
 
 def whisqa_test_wav(i: int):
@@ -151,8 +271,12 @@ class TestPredictBatchAPI:
         one_by_one = [scorer.predict(p)["mos"] for p in paths]
         batched = [r["mos"] for r in scorer.predict_batch(paths, batch_size=6)]
 
+        # Both APIs round to 4 dp on the MOS (x5) scale, so the floor here is
+        # 1e-4 regardless of arithmetic; batch_size_atol * 5 is the arithmetic
+        # part.
+        atol = max(1e-4, batch_size_atol(scorer.model) * 5)
         for a, b in zip(one_by_one, batched):
-            assert abs(a - b) < 1e-3, f"{one_by_one} != {batched}"
+            assert abs(a - b) <= atol, f"{one_by_one} != {batched} (atol {atol:.1e})"
 
     def test_unreadable_file_does_not_stall_the_stream(self, tmp_path):
         """A corrupt file must be skipped, not block every file after it."""
