@@ -121,6 +121,16 @@ def _exact_reduction(device: torch.device):
     batched result. Indicative cost on an RTX 3090 at B=16: 146.9 ms vs
     146.6 ms per batch, i.e. inside run-to-run noise.
 
+    Verified again after float16 became the default on every CUDA device: fed
+    bit-identical mel, the fp16 encoder is bit-identical at ``B`` in
+    {1, 2, 4, 8, 16} on sm_86 for every item, exactly as bf16 is. The residual
+    batch-size spread the fp16 path still shows end to end (6.2e-5 raw,
+    3.1e-4 MOS, worst pair over the same range) enters *upstream* of here:
+    ``torch.stft`` takes a different path at ``B=1`` and moves the float32
+    log-mel by one float32 ulp. fp16 has the resolution to carry that into the
+    encoder, where 12 layers amplify it; bf16 rounds it away at the cast and
+    so looks exact. Nothing in this context manager can reach it.
+
     Turing (sm_75, float16) cannot be made exact this way — the
     memory-efficient SDPA kernel also restructures its reduction with the
     batch dimension — but the flag still tightens it, so it is set for both

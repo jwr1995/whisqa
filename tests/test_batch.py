@@ -21,11 +21,19 @@ across every composition tried, on both GPUs. So this is asserted at 1e-6 —
 five orders of magnitude below the bug it is there to catch.
 
 **2. Batch-size-dependent arithmetic — floating-point noise, bounded.**
-Different batch sizes can select different GEMM kernels, so reductions happen
-in a different order. This is bounded, not eliminated, and the bound depends
-on the encoder dtype; see ``_BATCH_SIZE_ATOL`` for the derivation. Note that
-this is *not* composition dependence: at a fixed batch size the answer is
-exact regardless of which files share the batch, which is what test 1 checks.
+Different batch sizes can select different kernels, so reductions happen in a
+different order. This is bounded, not eliminated, and the bound depends on the
+encoder dtype; see ``_BATCH_SIZE_ATOL`` for the derivation. Note that this is
+*not* composition dependence: at a fixed batch size the answer is exact
+regardless of which files share the batch, which is what test 1 checks.
+
+The residue on Ampere is entirely upstream of the encoder. ``torch.stft``
+takes a different path for a batch of one than for a batch of two or more, so
+the float32 log-mel differs by up to 2.4e-7 (one float32 ulp at its ~1.4
+magnitude) between ``B=1`` and ``B>=2``; every ``B>=2`` agrees bit-for-bit
+with every other. Given identical mel the encoder is bit-identical at every
+batch size in float16 and bfloat16 alike — that is what ``_exact_reduction``
+buys and it is asserted below.
 """
 import numpy as np
 import pytest
@@ -33,7 +41,13 @@ import soundfile as sf
 import torch
 
 import whisqa
-from whisqa._models.whisper_wrapper import N_SAMPLES, pad_or_trim
+from whisqa._models.whisper_wrapper import (
+    N_SAMPLES,
+    _attention_ctx,
+    _exact_reduction,
+    log_mel_spectrogram,
+    pad_or_trim,
+)
 
 # --------------------------------------------------------------------------- #
 # Tolerances
@@ -49,23 +63,37 @@ _COMPOSITION_ATOL = 1e-6
 
 # Same file, *different* batch size. Bounded per encoder dtype:
 #
-#   float32   — measured worst pair over B in {1,2,4,8,16}: 5.7e-7 (RTX 3090).
-#   bfloat16  — 5.96e-08 (RTX 3090). ``_exact_reduction`` in
+#   float32   — measured worst pair over B in {1,2,4,8,16}: 1.7e-6 (RTX 3090,
+#               32 real 30 s files).
+#   bfloat16  — 6.0e-08 (RTX 3090). ``_exact_reduction`` in
 #               ``whisqa._models.whisper_wrapper`` pins cuBLAS split-K partial
 #               sums to float32, which makes the encoder bit-identical at every
 #               batch size, so all that is left is the float32 head reducing
 #               over the batch dimension. Without that guard the same figure is
-#               5.8e-4, so this assertion is also the regression test for it.
-#   float16   — 7.4e-05 (RTX 2080 Ti, sm_75). Turing cannot be made exact: the
+#               5.8e-4. bf16 also happens to be too coarse to resolve the
+#               front-end difference below, which is why it looks exact.
+#   float16   — 1.4e-04 (RTX 2080 Ti, sm_75) and 6.2e-05 (RTX 3090, sm_86).
+#               **Ampere is not materially tighter than Turing here, and the
+#               reason is not the attention kernel.** With ``_exact_reduction``
+#               in force the fp16 encoder is bit-identical across batch sizes
+#               on sm_86 given identical input; what leaks is ``torch.stft``,
+#               which takes a different path at ``B=1`` and moves the float32
+#               log-mel by one float32 ulp. fp16 has the resolution to carry
+#               that difference into the encoder (bf16 rounds it away), and 12
+#               layers amplify it. Turing adds its own term on top: the
 #               memory-efficient SDPA kernel restructures its reduction with the
-#               batch dimension and accumulates in fp16. The bound is set to one
-#               fp16 ulp at the observed output magnitude — eps(fp16) = 2**-10 =
-#               9.77e-4, scores sit around 0.3, so 9.77e-4 * 0.3 = 2.9e-4 — i.e.
-#               "the two answers are within one representable fp16 step of each
-#               other", which is the tightest claim fp16 supports.
+#               batch dimension and cannot be pinned.
+#
+#               The bound stays at one fp16 ulp at the observed output
+#               magnitude — eps(fp16) = 2**-10 = 9.77e-4, scores sit around
+#               0.3, so 9.77e-4 * 0.3 = 2.9e-4 — i.e. "the two answers are
+#               within one representable fp16 step of each other", which is the
+#               tightest claim fp16 supports. Tightening it to the 6.2e-5
+#               observed on Ampere would be calibrating below the dtype's own
+#               resolution, which is the mistake this file has made before.
 #
 # Every one of these is at least two orders of magnitude below the ~1e-1 that
-# the batch-composition bug produced, so widening for fp16 does not blind the
+# the batch-composition bug produced, so the fp16 bound does not blind the
 # gate to the bug it exists to catch.
 _BATCH_SIZE_ATOL = {
     torch.float32: 1e-5,
@@ -224,11 +252,21 @@ class TestBatchSizeEquivalence:
     def test_encoder_is_bit_exact_across_batch_sizes(self, batch_model):
         """The direct regression test for ``_exact_reduction``.
 
-        With cuBLAS left to accumulate split-K partial sums in bfloat16, a
-        batch of 1 takes a split-K GEMV and a batch of 4 does not, so the two
-        disagree — by 2.0e-2 RMS-relative at the last hidden state, which is
-        what leaked 5.8e-4 (~0.004 MOS) into the score. Pinned to float32
-        accumulation the encoder is bit-identical.
+        With cuBLAS left to accumulate split-K partial sums in the input dtype,
+        a batch of 1 takes a split-K GEMV and a batch of 4 does not, so the two
+        disagree — by 2.0e-2 RMS-relative at the last hidden state in bf16,
+        which is what leaked 5.8e-4 (~0.004 MOS) into the score. Pinned to
+        float32 accumulation the encoder is bit-identical, in float16 as well
+        as bfloat16.
+
+        The mel is computed **once** and sliced, so this isolates the encoder.
+        Feeding it from the waveform instead would fold in the front end, whose
+        ``B=1`` path differs by one float32 ulp
+        (``test_mel_frontend_is_exact_for_every_batch_size_above_one``) — an
+        effect fp16 is fine enough to resolve and bf16 is not. An earlier
+        version of this test did exactly that and passed only because the
+        probe item it happened to look at was one of the unaffected ones: at
+        ``seed=0`` and ``seed=6`` the same assertion fails in fp16.
 
         Skipped below sm_80: on Turing the memory-efficient SDPA kernel also
         varies its reduction with the batch dimension and cannot be pinned.
@@ -237,16 +275,64 @@ class TestBatchSizeEquivalence:
         if device.type != "cuda" or torch.cuda.get_device_capability(device)[0] < 8:
             pytest.skip("bit-exactness across batch sizes needs sm_80 or newer")
 
-        batch = _stack(_make_varied_audio(4, seed=5), device)
+        encoder = batch_model.feat_extract
+        batch = _stack(_make_varied_audio(4, seed=0), device)
         with torch.inference_mode():
-            one = batch_model.feat_extract(batch[0:1])
-            four = batch_model.feat_extract(batch[0:4])
+            mel = log_mel_spectrogram(batch).to(encoder.dtype)
+            with _attention_ctx(device), _exact_reduction(device):
+                one = encoder.model(
+                    input_features=mel[0:1], return_dict=True, output_hidden_states=True
+                ).hidden_states
+                four = encoder.model(
+                    input_features=mel[0:4], return_dict=True, output_hidden_states=True
+                ).hidden_states
 
         for i, (a, b) in enumerate(zip(one, four)):
             assert torch.equal(a[0], b[0]), (
                 f"encoder hidden state {i} differs between batch=1 and batch=4 "
-                f"by {(a[0].float() - b[0].float()).abs().max().item():.3e}"
+                f"by {(a[0].float() - b[0].float()).abs().max().item():.3e} on "
+                f"bit-identical input; _exact_reduction is not holding in "
+                f"{encoder.dtype}"
             )
+
+    def test_mel_frontend_is_exact_for_every_batch_size_above_one(self, batch_model):
+        """Locate the one remaining batch-size dependence, and bound it.
+
+        ``torch.stft`` takes a different path for a batch of one, so the
+        float32 log-mel of a file scored alone differs from the same file
+        scored in company. Every batch size *above* one agrees bit-for-bit, so
+        a corpus run at a fixed batch size is unaffected; only the comparison
+        against ``predict()`` (which is always B=1) sees it.
+
+        Bounded at one float32 ulp of the mel's own magnitude (~1.4, so 2**-23
+        * 2 = 2.4e-7). This is upstream of the encoder dtype and applies to
+        float32 runs too — fp16 merely has the resolution to carry it forward
+        where bf16 rounds it away.
+        """
+        device = next(batch_model.parameters()).device
+        if device.type != "cuda":
+            pytest.skip("measured against the CUDA stft path")
+
+        batch = _stack(_make_varied_audio(8, seed=0), device)
+        with torch.inference_mode():
+            eight = log_mel_spectrogram(batch)
+            for b in (2, 4):
+                for start in range(0, 8, b):
+                    chunk = log_mel_spectrogram(batch[start : start + b])
+                    for j in range(b):
+                        assert torch.equal(chunk[j], eight[start + j]), (
+                            f"float32 log-mel of item {start + j} differs between "
+                            f"batch={b} and batch=8 by "
+                            f"{(chunk[j] - eight[start + j]).abs().max().item():.3e}; "
+                            "only batch=1 is expected to differ"
+                        )
+            solo = torch.cat([log_mel_spectrogram(batch[i : i + 1]) for i in range(8)])
+
+        dev = (solo - eight).abs().max().item()
+        assert dev < 1e-6, (
+            f"batch=1 log-mel is {dev:.3e} from the batched one — expected at "
+            "most one float32 ulp (2.4e-7) at the mel's ~1.4 magnitude"
+        )
 
 
 def whisqa_test_wav(i: int):
