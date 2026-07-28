@@ -152,14 +152,22 @@ class TestArrayAndTensorInputs:
         result = whisqa.predict(audio, sample_rate=16000)
         assert "mos" in result
 
-    def test_missing_sample_rate_warns(self, patch_load_model_single):
-        with pytest.warns(UserWarning, match="sample_rate was not provided"):
+    def test_missing_sample_rate_raises(self, patch_load_model_single):
+        # A bare array carries no rate. Assuming 16 kHz for a 44.1 kHz array
+        # silently mis-scores it, which for mass annotation is worse than a
+        # loud failure — so this raises unless the caller opts in.
+        with pytest.raises(ValueError, match="sample_rate is required"):
             whisqa.predict(torch.zeros(16000))
 
-    def test_missing_sample_rate_assumes_16k(self, patch_load_model_single):
-        with pytest.warns(UserWarning):
-            result = whisqa.predict(torch.zeros(16000))
+    def test_missing_sample_rate_opt_in_assumes_16k(self, patch_load_model_single):
+        with pytest.warns(UserWarning, match="assuming 16000 Hz"):
+            result = whisqa.predict(torch.zeros(16000), assume_sample_rate=16000)
         assert "mos" in result
+
+    def test_explicit_sample_rate_does_not_warn(self, patch_load_model_single):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            whisqa.predict(torch.zeros(16000), sample_rate=16000)
 
     def test_wrong_ndim_raises(self, patch_load_model_single):
         with pytest.raises(ValueError, match="shape"):

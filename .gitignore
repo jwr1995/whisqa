@@ -5,3 +5,7 @@ dist/
 build/
 .venv/
 *.egg
+
+# Transient Claude Code agent worktrees — checkouts plus their own virtualenvs,
+# tens of GB. Never belongs in the repo.
+.claude/worktrees/

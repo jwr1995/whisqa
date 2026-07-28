@@ -5,6 +5,8 @@ Only the two shipped models are included here. The full research archive
 (including reference-based, mel-input, and full Whisper variants) lives in
 the original models/ directory.
 """
+from typing import Tuple
+
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
@@ -12,6 +14,28 @@ from torch import Tensor, nn
 from whisqa._models.config import Config, Input
 from whisqa._models.transformer import TransformerWrapper
 from whisqa._models.whisper_wrapper import WhisperWrapper_encoder
+
+
+def _weighted_layer_sum(
+    hidden_states: Tuple[Tensor, ...], weights: Tensor, softmax: nn.Module
+) -> Tensor:
+    """Collapse the 13 encoder hidden states into one (B, 1500, 768) float32 tensor.
+
+    Accumulates incrementally instead of stacking to (B, 1500, 768, 13) and
+    contracting. The stacked route holds a bf16 copy of HF's already-retained
+    tuple (~30 MB/item) plus its float32 widening (~60 MB/item); this holds one
+    float32 accumulator and one widened layer at a time (~14 MB/item).
+
+    Each layer is widened to float32 *before* it is scaled and summed, so the
+    arithmetic is identical to the original ``stack(...).float() @ softmax(w)``
+    — accumulating in bf16 instead would shift scores by ~0.002 MOS. The
+    weights stay as 0-d GPU tensors so indexing them causes no host sync.
+    """
+    w = softmax(weights).float()
+    feats = hidden_states[0].float() * w[0]
+    for i in range(1, len(hidden_states)):
+        feats = feats + hidden_states[i].float() * w[i]
+    return feats
 
 
 class _PoolAttFF(nn.Module):
@@ -52,7 +76,7 @@ class SingleHeadPredictor(nn.Module):
     scalar MOS score in [0, 1] (multiply by 5 for the MOS scale).
     """
 
-    def __init__(self, feat_seq: int = 1500, dtype: torch.dtype = torch.bfloat16):
+    def __init__(self, feat_seq: int = 1500, dtype: torch.dtype = torch.float16):
         super().__init__()
         self.norm_input = nn.BatchNorm1d(768)
         self.feat_extract = WhisperWrapper_encoder(use_feat_extractor=True, layer=-1, dtype=dtype)
@@ -64,10 +88,12 @@ class SingleHeadPredictor(nn.Module):
         self.sigmoid = nn.Sigmoid()
 
     def forward(self, x: Tensor) -> Tensor:
-        # Encoder runs in its dtype (default bfloat16); cast to float32
-        # immediately so the float32 head (BatchNorm, transformer) is consistent.
-        feats = self.feat_extract(x).float()
-        feats = feats @ self.softmax(self.layer_weights)
+        # The encoder runs in its own dtype (float16 on GPU); the weighted
+        # layer sum is collapsed there and only the result is widened to the
+        # float32 head (BatchNorm, transformer).
+        feats = _weighted_layer_sum(
+            self.feat_extract(x), self.layer_weights, self.softmax
+        )
         feats = self.norm_input(feats.permute(0, 2, 1)).permute(0, 2, 1)
         out = self.transformer(feats)
         return self.sigmoid(self.attenPool(out))
@@ -82,7 +108,7 @@ class MultiHeadPredictor(nn.Module):
     Multiply by 5 for the MOS scale.
     """
 
-    def __init__(self, feat_seq: int = 1500, dtype: torch.dtype = torch.bfloat16):
+    def __init__(self, feat_seq: int = 1500, dtype: torch.dtype = torch.float16):
         super().__init__()
         self.norm_input = nn.BatchNorm1d(768)
         self.feat_extract = WhisperWrapper_encoder(use_feat_extractor=True, layer=-1, dtype=dtype)
@@ -98,8 +124,9 @@ class MultiHeadPredictor(nn.Module):
         self.sigmoid = nn.Sigmoid()
 
     def forward(self, x: Tensor) -> Tensor:
-        feats = self.feat_extract(x).float()
-        feats = feats @ self.softmax(self.layer_weights)
+        feats = _weighted_layer_sum(
+            self.feat_extract(x), self.layer_weights, self.softmax
+        )
         feats = self.norm_input(feats.permute(0, 2, 1)).permute(0, 2, 1)
         out = self.transformer(feats)
         scores = [self.sigmoid(pool(out))
