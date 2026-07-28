@@ -54,8 +54,10 @@ def default_dtype(device: Union[str, torch.device, None] = None) -> torch.dtype:
     ==========  ==============  ==========  =========
 
     bf16 is 14x further from float32 than fp16 is, which is the same order as
-    an int8 engine that was rejected on accuracy grounds, and it is the slower
-    of the two as well. bf16's wider exponent buys nothing here:
+    an int8 engine that was rejected on accuracy grounds. Speed is not the
+    reason for the choice: the two measure equal on this card (76.6 ms per
+    batch of 8, both), so this is accuracy for free rather than a trade.
+    bf16's wider exponent buys nothing here:
     the log-mel front end normalises the encoder's input into roughly
     [-1.5, +3.7] for *any* input signal — full-scale, clipped, DC-offset, or
     32768x overdriven — and the largest activation anywhere in the encoder is
