@@ -527,7 +527,7 @@ its 5.9e-3 MOS deviation confirms independently.
 | `bench_torchtrt.py` | torch-tensorrt dynamo backend (run from `.venv-torchtrt`) |
 | `check_ct2.py` | CTranslate2 limitation evidence + last-layer-only speed |
 | `bench_cpu.py` | CPU: torch vs ORT CPU EP vs OpenVINO |
-| `summarise.py` | collates `results/*.json` into the tables below |
+| `summarise.py` | collates `results/*.json` into per-card, per-batch markdown tables |
 | `env.sh`, `toolchain/` | zig-based C compiler shim + library paths |
 | `run_final_pass.sh` | the exact invocations behind every engine number in this document |
 | other `run_*.sh` | earlier exploratory sweeps |
