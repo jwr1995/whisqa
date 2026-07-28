@@ -133,8 +133,11 @@ def _exact_reduction(device: torch.device):
 
     Turing (sm_75, float16) cannot be made exact this way — the
     memory-efficient SDPA kernel also restructures its reduction with the
-    batch dimension — but the flag still tightens it, so it is set for both
-    dtypes.
+    batch dimension, so there ``B=1`` and ``B=2`` differ from ``B>=4`` even on
+    identical mel (1.4e-4 raw worst pair) — but the flag still tightens it, so
+    it is set for both dtypes. Turing's mel, unlike sm_86's, is bit-identical
+    at every batch size: the two cards' residuals come from opposite ends of
+    the pipeline.
     """
     if device.type != "cuda":
         yield

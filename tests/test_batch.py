@@ -27,13 +27,19 @@ encoder dtype; see ``_BATCH_SIZE_ATOL`` for the derivation. Note that this is
 *not* composition dependence: at a fixed batch size the answer is exact
 regardless of which files share the batch, which is what test 1 checks.
 
-The residue on Ampere is entirely upstream of the encoder. ``torch.stft``
-takes a different path for a batch of one than for a batch of two or more, so
-the float32 log-mel differs by up to 2.4e-7 (one float32 ulp at its ~1.4
-magnitude) between ``B=1`` and ``B>=2``; every ``B>=2`` agrees bit-for-bit
-with every other. Given identical mel the encoder is bit-identical at every
-batch size in float16 and bfloat16 alike — that is what ``_exact_reduction``
-buys and it is asserted below.
+The residue is small-batch-only, and the two cards get there differently:
+
+* **Ampere** — entirely upstream of the encoder. ``torch.stft`` takes a
+  different path for a batch of one than for a batch of two or more, so the
+  float32 log-mel differs by up to 2.4e-7 (one float32 ulp at its ~1.4
+  magnitude) between ``B=1`` and ``B>=2``. Given identical mel the encoder is
+  bit-identical at every batch size, in float16 and bfloat16 alike — that is
+  what ``_exact_reduction`` buys, and it is asserted below.
+* **Turing** — the opposite. The mel is bit-identical at every batch size
+  including one; the memory-efficient SDPA kernel restructures its reduction
+  for a small batch dimension, so ``B=1`` and ``B=2`` differ from ``B>=4``.
+
+From ``B=4`` up both cards agree to 6.0e-8, i.e. float32 head noise.
 """
 import numpy as np
 import pytest
@@ -73,16 +79,18 @@ _COMPOSITION_ATOL = 1e-6
 #               5.8e-4. bf16 also happens to be too coarse to resolve the
 #               front-end difference below, which is why it looks exact.
 #   float16   — 1.4e-04 (RTX 2080 Ti, sm_75) and 6.2e-05 (RTX 3090, sm_86).
-#               **Ampere is not materially tighter than Turing here, and the
-#               reason is not the attention kernel.** With ``_exact_reduction``
-#               in force the fp16 encoder is bit-identical across batch sizes
-#               on sm_86 given identical input; what leaks is ``torch.stft``,
-#               which takes a different path at ``B=1`` and moves the float32
-#               log-mel by one float32 ulp. fp16 has the resolution to carry
-#               that difference into the encoder (bf16 rounds it away), and 12
-#               layers amplify it. Turing adds its own term on top: the
-#               memory-efficient SDPA kernel restructures its reduction with the
-#               batch dimension and cannot be pinned.
+#               **Ampere is not materially tighter than Turing here, and on
+#               Ampere the reason is not the attention kernel at all.** With
+#               ``_exact_reduction`` in force the fp16 encoder is bit-identical
+#               across batch sizes on sm_86 given identical input; what leaks
+#               there is ``torch.stft``, which takes a different path at ``B=1``
+#               and moves the float32 log-mel by one float32 ulp. fp16 has the
+#               resolution to carry that into the encoder (bf16 rounds it away)
+#               and 12 layers amplify it. Turing has the mirror image: its mel
+#               is exact at every batch size, and its memory-efficient SDPA
+#               kernel restructures its reduction for a small batch dimension,
+#               so ``B=1`` and ``B=2`` differ from ``B>=4`` and cannot be
+#               pinned. Only ``B<=2`` is affected on either card.
 #
 #               The bound stays at one fp16 ulp at the observed output
 #               magnitude — eps(fp16) = 2**-10 = 9.77e-4, scores sit around
@@ -296,18 +304,21 @@ class TestBatchSizeEquivalence:
             )
 
     def test_mel_frontend_is_exact_for_every_batch_size_above_one(self, batch_model):
-        """Locate the one remaining batch-size dependence, and bound it.
+        """Locate the front end's contribution to the batch-size spread, and bound it.
 
-        ``torch.stft`` takes a different path for a batch of one, so the
-        float32 log-mel of a file scored alone differs from the same file
+        On sm_86 ``torch.stft`` takes a different path for a batch of one, so
+        the float32 log-mel of a file scored alone differs from the same file
         scored in company. Every batch size *above* one agrees bit-for-bit, so
         a corpus run at a fixed batch size is unaffected; only the comparison
-        against ``predict()`` (which is always B=1) sees it.
+        against ``predict()`` (which is always B=1) sees it. On sm_75 even
+        ``B=1`` is bit-identical and this test is trivially satisfied — there
+        the small-batch spread comes from the attention kernel instead.
 
-        Bounded at one float32 ulp of the mel's own magnitude (~1.4, so 2**-23
-        * 2 = 2.4e-7). This is upstream of the encoder dtype and applies to
-        float32 runs too — fp16 merely has the resolution to carry it forward
-        where bf16 rounds it away.
+        The ``B=1`` case is bounded at one float32 ulp of the mel's own
+        magnitude (~1.4, so 2**-23 * 2 = 2.4e-7) rather than asserted exact,
+        because it is a property of the stft kernel, not of this package. It is
+        upstream of the encoder dtype and applies to float32 runs too — fp16
+        merely has the resolution to carry it forward where bf16 rounds it away.
         """
         device = next(batch_model.parameters()).device
         if device.type != "cuda":

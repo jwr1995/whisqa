@@ -48,16 +48,18 @@ Different batch sizes can select different GEMM kernels. One instance of this wa
 
 **cuBLAS split-K accumulated in bf16.** PyTorch defaults `torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction` to `True`, which lets cuBLAS accumulate split-K partial sums in the input dtype. Whether a kernel splits K depends on M — here the batch size — so `B=1` took a split-K GEMV reducing in bf16 while `B>=2` took a GEMM reducing in fp32. The gap compounded through the 12 encoder layers (2.0e-2 RMS-relative at the last hidden state) and surfaced as **5.8e-4 (~0.004 MOS)** between `B=1` and `B=8`. `_exact_reduction` in `_models/whisper_wrapper.py` pins both the bf16 and fp16 flags to `False` around the encoder forward. That makes the encoder bit-identical at every batch size on sm_86, **does not change any `B>=2` result** (the fast path was already reducing in fp32), and cost nothing measurable — 146.9 ms vs 146.6 ms per batch of 16 on the 3090, inside run-to-run noise.
 
-**`torch.stft` is not batch-invariant at B=1, and fp16 can see it.** This is the one remaining source, found when float16 became the default. Every batch size **above one** produces a bit-identical float32 log-mel; a batch of **one** differs by up to 2.4e-7, one float32 ulp at the mel's ~1.4 magnitude. bf16's 8-bit mantissa rounds that away at the cast, which is the only reason bf16 ever looked bit-exact end to end; fp16 carries it into the encoder and 12 layers amplify it. Nothing in `_exact_reduction` can reach it — fed identical mel, the fp16 encoder *is* bit-identical at every batch size on sm_86, verified per item.
+**`torch.stft` is not batch-invariant at B=1 on sm_86, and fp16 can see it.** Found when float16 became the default. On the 3090 every batch size **above one** produces a bit-identical float32 log-mel and a batch of **one** differs by up to 2.4e-7 — one float32 ulp at the mel's ~1.4 magnitude. bf16's 8-bit mantissa rounds that away at the cast, which is the only reason bf16 ever looked bit-exact end to end; fp16 carries it into the encoder and 12 layers amplify it. Nothing in `_exact_reduction` can reach it: fed identical mel, the fp16 encoder *is* bit-identical at every batch size on sm_86, verified per item and per hidden state. **The 2080 Ti does not have this — its mel is bit-identical at every batch size including one.**
 
-Current measured worst-case spread over `B` in {1,2,4,8,16}, 32 real 30 s files:
+**The two cards' residuals have different causes, and neither is the encoder's arithmetic on sm_86.** Full pairwise picture in fp16 over `B` in {1,2,4,8,16}, 16 real 30 s files:
 
-| device | dtype | worst pair | source |
+| device | which pairs disagree | worst | cause |
 |---|---|---|---|
-| 3090 (sm_86) | float32 | 1.7e-6 | fp32 mel at B=1 + fp32 head |
-| 3090 (sm_86) | bfloat16 | 6.0e-8 | fp32 head only (mel difference rounds away) |
-| 3090 (sm_86) | **float16** (default) | **6.2e-5** (0.0003 MOS) | fp32 mel at B=1, amplified |
-| 2080 Ti (sm_75) | float16 (default) | 1.4e-4 (0.0007 MOS) | the above + memory-efficient SDPA |
+| 3090 (sm_86) | `B=1` vs everything | 6.2e-5 (0.0003 MOS) | fp32 mel at `B=1`, amplified through 12 layers |
+| 3090 (sm_86) | every pair with `B>=2` | 6.0e-8 | fp32 head only; encoder bit-identical |
+| 2080 Ti (sm_75) | `B=1` and `B=2` vs `B>=4` | 1.4e-4 (0.0007 MOS) | memory-efficient SDPA restructures its reduction for a small batch dimension |
+| 2080 Ti (sm_75) | every pair with `B>=4` | 6.0e-8 | fp32 head only |
+
+So **`batch_size >= 4` is the regime where both cards agree to float32 head noise**, and the small-batch cases are the ones that move — which matters mainly when comparing `predict()` (always B=1) against a batched run. Same files in other dtypes on the 3090: float32 1.7e-6, bfloat16 6.0e-8.
 
 **Ampere fp16 is not materially tighter than Turing fp16** — 6.2e-5 against 1.4e-4, one factor of two, not an order — so the fp16 tolerance stays at one fp16 ulp at the output magnitude (2^-10 × 0.3 ≈ 3e-4) for both. Tightening it to the observed Ampere number would be calibrating below the dtype's own resolution, which is the exact mistake recorded below. Tolerances live in `_BATCH_SIZE_ATOL` in `tests/test_batch.py` with the derivation.
 

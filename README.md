@@ -105,17 +105,19 @@ shapes are static and no item can influence another. Concretely, and enforced by
   which other files share its batch, or where it sits in the batch. This is the
   guarantee that matters for a corpus run, and it holds on every supported
   device and dtype.
-* **Every batch size above one is exact.** The encoder is bit-identical at any
-  batch size given the same input, on both cards, in float16 and float32
-  alike. `batch_size=2` and `batch_size=16` give the same file the same score
-  to the last bit.
-* **`batch_size=1` differs in the last bit or two**, because `torch.stft` takes
-  a different path for a batch of one and shifts the log-mel by one float32
-  ulp. End to end that is at most 6.2e-5 (0.0003 MOS) on the 3090 and 1.4e-4
-  (0.0007 MOS) on the 2080 Ti — inside one representable float16 step, and far
-  below the model's own accuracy, but not zero. It is what you see if you
-  compare `predict()` (always batch 1) against an `annotate()` run. Pass
-  `--dtype float32` to shrink it to 1.7e-6.
+* **From `batch_size=4` up, every batch size agrees to 6e-8** on both an RTX
+  3090 and an RTX 2080 Ti — that is float32 rounding in the prediction head,
+  with the encoder itself bit-identical.
+* **The very small batches are the exception, by at most one float16 step.**
+  `batch_size=1` differs from the rest by 6.2e-5 (0.0003 MOS) on the 3090, and
+  `batch_size=1` and `2` differ by up to 1.4e-4 (0.0007 MOS) on the 2080 Ti.
+  Two unrelated causes, one per card: on Ampere `torch.stft` takes a different
+  path for a batch of one, which moves the log-mel by one float32 ulp; on
+  Turing the memory-efficient attention kernel restructures its reduction for
+  small batch dimensions. Both are far below the model's own accuracy, but
+  neither is zero — it is what you see if you compare `predict()` (always
+  batch 1) against an `annotate()` run. Pass `--dtype float32` to shrink it to
+  1.7e-6.
 
 **Paths in the output** are relative to the scanned directory (e.g.
 `spk1/utt003.wav`), which keeps a result file portable and lets `--resume`
