@@ -1,0 +1,88 @@
+{
+  "dir": "/home/will/.cache/whisqa-engines/audio30",
+  "files": 400,
+  "total_MB": 366.2,
+  "kB_per_file": 937.5,
+  "passes": [
+    {
+      "workers": 1,
+      "files": 400,
+      "seconds": 1.127,
+      "files_per_s": 354.95,
+      "MB_per_s": 324.98,
+      "op": "read_bytes",
+      "files_per_s_median": 353.96,
+      "MB_per_s_median": 324.08
+    },
+    {
+      "workers": 4,
+      "files": 400,
+      "seconds": 0.823,
+      "files_per_s": 485.86,
+      "MB_per_s": 444.84,
+      "op": "read_bytes",
+      "files_per_s_median": 485.49,
+      "MB_per_s_median": 444.5
+    },
+    {
+      "workers": 8,
+      "files": 400,
+      "seconds": 0.824,
+      "files_per_s": 485.72,
+      "MB_per_s": 444.71,
+      "op": "read_bytes",
+      "files_per_s_median": 485.6,
+      "MB_per_s_median": 444.6
+    },
+    {
+      "workers": 16,
+      "files": 400,
+      "seconds": 0.825,
+      "files_per_s": 484.9,
+      "MB_per_s": 443.96,
+      "op": "read_bytes",
+      "files_per_s_median": 484.53,
+      "MB_per_s_median": 443.63
+    },
+    {
+      "workers": 1,
+      "files": 400,
+      "seconds": 1.114,
+      "files_per_s": 359.1,
+      "MB_per_s": 328.78,
+      "op": "read_decode",
+      "files_per_s_median": 358.63,
+      "MB_per_s_median": 328.35
+    },
+    {
+      "workers": 4,
+      "files": 400,
+      "seconds": 1.943,
+      "files_per_s": 205.86,
+      "MB_per_s": 188.48,
+      "op": "read_decode",
+      "files_per_s_median": 205.34,
+      "MB_per_s_median": 188.0
+    },
+    {
+      "workers": 8,
+      "files": 400,
+      "seconds": 1.665,
+      "files_per_s": 240.21,
+      "MB_per_s": 219.93,
+      "op": "read_decode",
+      "files_per_s_median": 239.13,
+      "MB_per_s_median": 218.94
+    },
+    {
+      "workers": 16,
+      "files": 400,
+      "seconds": 1.66,
+      "files_per_s": 241.03,
+      "MB_per_s": 220.68,
+      "op": "read_decode",
+      "files_per_s_median": 237.42,
+      "MB_per_s_median": 217.37
+    }
+  ]
+}
