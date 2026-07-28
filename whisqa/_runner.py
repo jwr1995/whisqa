@@ -402,11 +402,10 @@ def run_annotation(
 
     Returns the merged records. See :mod:`whisqa.cli` for the CLI wrapper.
 
-    ``dtype`` (e.g. ``"float16"``) forces one encoder dtype on every device.
-    By default each device picks its best (bfloat16 on sm_80+, float16 below),
-    which is fastest but makes scores differ by ~0.01 MOS between a 3090 and a
-    2080 Ti. Force a single dtype when corpus-wide homogeneity matters more
-    than throughput.
+    ``dtype`` (e.g. ``"float32"``) overrides the encoder dtype on every device.
+    The default is float16 on every CUDA device regardless of generation, so a
+    mixed-GPU run is already homogeneous — scores from a 3090 and a 2080 Ti
+    agree to 5.1e-4 MOS, tighter than the two cards manage in float32.
     """
     # ---- build the work list ------------------------------------------- #
     if isinstance(paths_or_dir, (str, Path)) and Path(paths_or_dir).is_dir():

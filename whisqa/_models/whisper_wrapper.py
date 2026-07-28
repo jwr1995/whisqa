@@ -179,7 +179,7 @@ class WhisperWrapper_encoder(nn.Module):
         layer=None,
         use_feat_extractor: bool = False,
         pretrained_model: Optional[str] = None,
-        dtype: torch.dtype = torch.bfloat16,
+        dtype: torch.dtype = torch.float16,
     ):
         super().__init__()
         self.use_feat_extractor = use_feat_extractor

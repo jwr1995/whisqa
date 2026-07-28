@@ -39,18 +39,38 @@ def _get_device() -> torch.device:
 
 
 def default_dtype(device: Union[str, torch.device, None] = None) -> torch.dtype:
-    """Best encoder dtype for *device*.
+    """Best encoder dtype for *device*: float16 on GPU, float32 on CPU.
 
-    bfloat16 needs Ampere (sm_80) or newer. On Turing and older — e.g. the
-    RTX 2080 Ti (sm_75) — bf16 has no tensor-core support and falls back to a
-    slow emulated path, so float16 is used instead. CPU stays float32 because
-    reduced precision there is slower, not faster.
+    float16 everywhere on CUDA, on every generation. It used to be bfloat16 on
+    sm_80+ and float16 below, on the assumption that bf16 was the better modern
+    default; measured against a float32 baseline on real speech that was wrong
+    on both counts. On an RTX 3090 (sm_86), over 32 real 30 s files:
+
+    ==========  ==============  ==========  =========
+    encoder     max abs dev     bias        Pearson r
+    ==========  ==============  ==========  =========
+    float16     1.2e-3 MOS      +1.6e-4     0.9999989
+    bfloat16    1.6e-2 MOS      +3.3e-3     0.9999314
+    ==========  ==============  ==========  =========
+
+    bf16 is 14x further from float32 than fp16 is, which is the same order as
+    an int8 engine that was rejected on accuracy grounds, and fp16 is also the
+    faster of the two on this card. bf16's wider exponent buys nothing here:
+    the log-mel front end normalises the encoder's input into roughly
+    [-1.5, +3.7] for *any* input signal — full-scale, clipped, DC-offset, or
+    32768x overdriven — and the largest activation anywhere in the encoder is
+    ~8e2 against fp16's 65504 ceiling, so there is no overflow to protect
+    against. bf16 remains available via an explicit ``dtype=`` override.
+
+    A single CUDA dtype also makes scores device-independent: the same file
+    scored on an RTX 3090 and an RTX 2080 Ti now agrees to 5.1e-4 MOS, against
+    1.6e-2 MOS under the old mixed policy — better than the 6.9e-4 MOS the two
+    cards manage in float32.
+
+    CPU stays float32: reduced precision there is slower, not faster.
     """
     device = torch.device(device) if device is not None else _get_device()
-    if device.type == "cuda":
-        major, _ = torch.cuda.get_device_capability(device)
-        return torch.bfloat16 if major >= 8 else torch.float16
-    if device.type == "mps":
+    if device.type in ("cuda", "mps"):
         return torch.float16
     return torch.float32
 
@@ -116,9 +136,8 @@ def load_model(
                     P.835 speech quality dimensions.
         dtype:      Floating-point dtype for the Whisper encoder. Defaults to
                     the best choice for the target device (see
-                    :func:`default_dtype`): bfloat16 on Ampere and newer,
-                    float16 on older CUDA cards, float32 on CPU. Pass
-                    ``torch.float32`` for maximum compatibility. The head
+                    :func:`default_dtype`): float16 on CUDA, float32 on CPU.
+                    Pass ``torch.float32`` for maximum compatibility. The head
                     always stays float32.
         device:     Target device, e.g. ``'cuda:1'``. Defaults to the best
                     available device.

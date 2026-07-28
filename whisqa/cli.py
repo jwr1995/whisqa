@@ -114,10 +114,10 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["bfloat16", "float16", "float32"],
         default=None,
         help=(
-            "Force one encoder dtype on every device. Default: per-device best "
-            "(bfloat16 on sm_80+, float16 below). Mixing them across a 3090 and "
-            "a 2080 Ti shifts scores by ~0.01 MOS, so force one value when "
-            "corpus-wide consistency matters more than speed."
+            "Encoder dtype. Default: float16 on every CUDA device, float32 on "
+            "CPU. float32 is the reference (float16 sits 1.2e-3 MOS from it); "
+            "bfloat16 is 1.6e-2 MOS away and is only worth forcing if you are "
+            "reproducing an older run."
         ),
     )
     batch.add_argument(

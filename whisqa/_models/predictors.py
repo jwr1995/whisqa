@@ -76,7 +76,7 @@ class SingleHeadPredictor(nn.Module):
     scalar MOS score in [0, 1] (multiply by 5 for the MOS scale).
     """
 
-    def __init__(self, feat_seq: int = 1500, dtype: torch.dtype = torch.bfloat16):
+    def __init__(self, feat_seq: int = 1500, dtype: torch.dtype = torch.float16):
         super().__init__()
         self.norm_input = nn.BatchNorm1d(768)
         self.feat_extract = WhisperWrapper_encoder(use_feat_extractor=True, layer=-1, dtype=dtype)
@@ -88,7 +88,7 @@ class SingleHeadPredictor(nn.Module):
         self.sigmoid = nn.Sigmoid()
 
     def forward(self, x: Tensor) -> Tensor:
-        # The encoder runs in its own dtype (default bfloat16); the weighted
+        # The encoder runs in its own dtype (float16 on GPU); the weighted
         # layer sum is collapsed there and only the result is widened to the
         # float32 head (BatchNorm, transformer).
         feats = _weighted_layer_sum(
@@ -108,7 +108,7 @@ class MultiHeadPredictor(nn.Module):
     Multiply by 5 for the MOS scale.
     """
 
-    def __init__(self, feat_seq: int = 1500, dtype: torch.dtype = torch.bfloat16):
+    def __init__(self, feat_seq: int = 1500, dtype: torch.dtype = torch.float16):
         super().__init__()
         self.norm_input = nn.BatchNorm1d(768)
         self.feat_extract = WhisperWrapper_encoder(use_feat_extractor=True, layer=-1, dtype=dtype)
