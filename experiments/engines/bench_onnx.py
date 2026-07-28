@@ -93,7 +93,16 @@ class OrtEncoder:
 
     def __call__(self, mel):
         self.inp.copy_(mel)
+        # ORT does not run on PyTorch's stream. The copy above is *queued* on
+        # the torch stream, so without this barrier the session reads whatever
+        # was in the bound input buffer beforehand -- i.e. the previous call's
+        # mel -- and every result comes out one call stale. Neither
+        # IOBinding.synchronize_outputs() nor a post-run torch.cuda.synchronize
+        # repairs it, because the damage is on the input side and has already
+        # happened by then. diag_trtep_sync.py demonstrates all four cases.
+        torch.cuda.synchronize(self.dev)
         self.sess.run_with_iobinding(self.binding)
+        self.binding.synchronize_outputs()
         if self.variant == "multi13":
             return torch.stack(self.outs, dim=-1)
         return self.outs[0]
