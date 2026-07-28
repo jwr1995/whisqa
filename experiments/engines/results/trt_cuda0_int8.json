@@ -1,0 +1,59 @@
+{
+  "tag": "trt_cuda0_int8",
+  "torch": "2.8.0+cu128",
+  "cuda": "12.8",
+  "timestamp": "2026-07-28T08:05:02",
+  "results": [
+    {
+      "engine": "trt-fused-int8",
+      "device": "cuda:0",
+      "gpu": "NVIDIA GeForce RTX 3090",
+      "batch": 1,
+      "precision": "int8",
+      "ok": true,
+      "error": "",
+      "latency_ms_mean": 7.3,
+      "latency_ms_median": 7.353,
+      "latency_ms_min": 7.073,
+      "latency_ms_p90": 7.385,
+      "latency_ms_std": 0.171,
+      "items_per_s": 136.984,
+      "items_per_s_best": 141.381,
+      "build_s": 124.14,
+      "peak_mem_mb": 464.7,
+      "notes": "engine 172 MB",
+      "extra": {}
+    },
+    {
+      "engine": "trt-fused-int8",
+      "device": "cuda:0",
+      "gpu": "NVIDIA GeForce RTX 3090",
+      "batch": 8,
+      "precision": "int8",
+      "ok": true,
+      "error": "",
+      "latency_ms_mean": 47.568,
+      "latency_ms_median": 47.41,
+      "latency_ms_min": 47.005,
+      "latency_ms_p90": 48.661,
+      "latency_ms_std": 0.549,
+      "items_per_s": 168.181,
+      "items_per_s_best": 170.193,
+      "build_s": 135.11,
+      "peak_mem_mb": 781.6,
+      "notes": "engine 170 MB",
+      "extra": {}
+    }
+  ],
+  "accuracy": {
+    "trt-fused-int8": {
+      "n": 32,
+      "max_abs_dev": 0.03657960891723633,
+      "mean_abs_dev": 0.016370557248592377,
+      "rmse": 0.019236150660022808,
+      "bias": -0.013981379568576813,
+      "pearson": 0.9994097099767814,
+      "spearman": 0.9989002932551319
+    }
+  }
+}
