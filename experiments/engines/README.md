@@ -529,4 +529,5 @@ its 5.9e-3 MOS deviation confirms independently.
 | `bench_cpu.py` | CPU: torch vs ORT CPU EP vs OpenVINO |
 | `summarise.py` | collates `results/*.json` into the tables below |
 | `env.sh`, `toolchain/` | zig-based C compiler shim + library paths |
-| `run_*.sh` | the exact invocations used |
+| `run_final_pass.sh` | the exact invocations behind every engine number in this document |
+| other `run_*.sh` | earlier exploratory sweeps |
