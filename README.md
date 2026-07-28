@@ -151,7 +151,9 @@ float32 baseline on 32 real 30 s speech files:
 
 bfloat16 is available with `dtype="bfloat16"` (`--dtype bfloat16`) but there is
 no reason to reach for it: it is an order of magnitude further from float32 and
-is not faster. Its usual advantage — fp32's exponent range — does not apply
+it is also the slower of the two on an RTX 3090 (measured elsewhere at 98.2 it/s
+for fp16 against 85.1 for bf16, batch 8). Its usual advantage — fp32's
+exponent range — does not apply
 here, because the log-mel front end normalises the encoder's input into roughly
 [-1.5, +3.7] whatever the audio is, and the largest activation anywhere in the
 encoder is ~8e2 against float16's 65504 ceiling. Full-scale, clipped,
