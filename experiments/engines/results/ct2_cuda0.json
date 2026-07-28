@@ -1,0 +1,103 @@
+{
+  "tag": "ct2_cuda0",
+  "torch": "2.8.0+cu128",
+  "cuda": "12.8",
+  "timestamp": "2026-07-28T08:25:30",
+  "results": [
+    {
+      "engine": "ct2-whisper-encode-LASTLAYERONLY",
+      "device": "cuda:0",
+      "gpu": "NVIDIA GeForce RTX 3090",
+      "batch": 1,
+      "precision": "fp16",
+      "ok": true,
+      "error": "",
+      "latency_ms_mean": 19.379,
+      "latency_ms_median": 19.076,
+      "latency_ms_min": 18.969,
+      "latency_ms_p90": 20.553,
+      "latency_ms_std": 0.588,
+      "items_per_s": 51.601,
+      "items_per_s_best": 52.717,
+      "build_s": 0.0,
+      "peak_mem_mb": 406.2,
+      "notes": "NOT usable by WhiSQA: final layer only",
+      "extra": {}
+    },
+    {
+      "engine": "ct2-whisper-encode-LASTLAYERONLY",
+      "device": "cuda:0",
+      "gpu": "NVIDIA GeForce RTX 3090",
+      "batch": 8,
+      "precision": "fp16",
+      "ok": true,
+      "error": "",
+      "latency_ms_mean": 156.42,
+      "latency_ms_median": 156.171,
+      "latency_ms_min": 155.276,
+      "latency_ms_p90": 158.244,
+      "latency_ms_std": 0.825,
+      "items_per_s": 51.144,
+      "items_per_s_best": 51.521,
+      "build_s": 0.0,
+      "peak_mem_mb": 425.3,
+      "notes": "NOT usable by WhiSQA: final layer only",
+      "extra": {}
+    }
+  ],
+  "accuracy": {
+    "encode_output_shape": [
+      1,
+      1500,
+      768
+    ],
+    "encode_output_rank": 3,
+    "vs_hf_last_hidden_state_max_abs": 7.403161525726318,
+    "vs_hf_last_hidden_state_corr": 0.9999661855320559,
+    "max_abs_vs_each_hidden_state": [
+      28.23687744140625,
+      28.456579208374023,
+      28.135042190551758,
+      28.104707717895508,
+      28.096166610717773,
+      28.20771598815918,
+      28.18413734436035,
+      785.7930297851562,
+      785.7445678710938,
+      784.9420776367188,
+      783.855712890625,
+      779.5167846679688,
+      7.403161525726318
+    ],
+    "api_surface": {
+      "version": "4.8.1",
+      "Whisper_methods": [
+        "align",
+        "compute_type",
+        "detect_language",
+        "device",
+        "device_index",
+        "encode",
+        "generate",
+        "is_multilingual",
+        "load_model",
+        "model_is_loaded",
+        "n_mels",
+        "num_active_batches",
+        "num_languages",
+        "num_queued_batches",
+        "num_workers",
+        "tensor_parallel",
+        "unload_model"
+      ],
+      "Whisper_encode_sig": "unavailable (pybind11 builtin); see __doc__",
+      "Whisper_encode_doc": "encode(self: ctranslate2._ext.Whisper, features: ctranslate2._ext.StorageView, to_cpu: bool = False) -> ctranslate2._ext.StorageView\n\n\nEncodes the input features.\n\nArguments:\n  features: Mel spectogram of the audio, as a float array with shape\n    ``[batch_size, n_mels, chunk_length]``.\n  to_cpu: Copy the encoder output to the CPU before returning the value.\n\nReturns:\n  The encoder output.",
+      "EncoderForwardOutput_fields": [
+        "last_hidden_state",
+        "pooler_output"
+      ],
+      "any_hidden_states_api": false
+    },
+    "verdict": "CTranslate2 exposes only the final encoder output. Whisper.encode() returns a single StorageView and Encoder.forward_batch() returns an EncoderForwardOutput with fields (last_hidden_state, pooler_output) only. In src/layers/transformer.cc TransformerEncoder::operator() writes every layer into one `output` StorageView and does `input = std::move(output)`, so intermediate activations are destroyed as it goes -- there is no buffer to expose. Serving WhiSQA on CT2 would require a C++ fork."
+  }
+}

@@ -33,8 +33,13 @@ def api_surface() -> dict:
 
     out = {"version": ctranslate2.__version__}
     out["Whisper_methods"] = [m for m in dir(ctranslate2.models.Whisper) if not m.startswith("_")]
-    out["Whisper_encode_sig"] = str(inspect.signature(ctranslate2.models.Whisper.encode)) \
-        if hasattr(ctranslate2.models.Whisper.encode, "__doc__") else "?"
+    # CT2's methods are pybind11 builtins; inspect.signature raises ValueError
+    # ("no signature found for builtin") rather than returning anything, and
+    # hasattr(..., "__doc__") is always true, so it never guarded this.
+    try:
+        out["Whisper_encode_sig"] = str(inspect.signature(ctranslate2.models.Whisper.encode))
+    except (ValueError, TypeError):
+        out["Whisper_encode_sig"] = "unavailable (pybind11 builtin); see __doc__"
     out["Whisper_encode_doc"] = inspect.getdoc(ctranslate2.models.Whisper.encode)
     out["EncoderForwardOutput_fields"] = [
         m for m in dir(ctranslate2.EncoderForwardOutput) if not m.startswith("_")
