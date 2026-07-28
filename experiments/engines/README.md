@@ -404,7 +404,7 @@ not the engine but the dtype: **fp16 is both 15% faster than bf16 at batch 8
 Every reason to go through ONNX evaporated once torch-tensorrt was measured:
 
 * ONNX Runtime's **CUDA EP is slower than eager PyTorch** — 77.0 vs 98.2 it/s
-  on the 3090, 60.6 vs 71.5 on the 2080 Ti. It is 0.75x of a configuration
+  on the 3090, 60.6 vs 71.5 on the 2080 Ti — 0.78x and 0.85x of a configuration
   that costs nothing. There is no case for it here.
 * ONNX Runtime's **TensorRT EP** is fast (168.3 it/s) but is TensorRT doing
   the work. It adds an export step, an `onnxruntime-gpu` pin, and a TensorRT
