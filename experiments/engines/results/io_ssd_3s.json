@@ -1,0 +1,88 @@
+{
+  "dir": "/home/will/.cache/whisqa-engines/audio03",
+  "files": 400,
+  "total_MB": 36.6,
+  "kB_per_file": 93.8,
+  "passes": [
+    {
+      "workers": 1,
+      "files": 400,
+      "seconds": 0.19,
+      "files_per_s": 2101.57,
+      "MB_per_s": 192.49,
+      "op": "read_bytes",
+      "files_per_s_median": 2096.97,
+      "MB_per_s_median": 192.07
+    },
+    {
+      "workers": 4,
+      "files": 400,
+      "seconds": 0.166,
+      "files_per_s": 2412.96,
+      "MB_per_s": 221.01,
+      "op": "read_bytes",
+      "files_per_s_median": 2406.07,
+      "MB_per_s_median": 220.38
+    },
+    {
+      "workers": 8,
+      "files": 400,
+      "seconds": 0.166,
+      "files_per_s": 2414.82,
+      "MB_per_s": 221.18,
+      "op": "read_bytes",
+      "files_per_s_median": 2414.32,
+      "MB_per_s_median": 221.14
+    },
+    {
+      "workers": 16,
+      "files": 400,
+      "seconds": 0.166,
+      "files_per_s": 2411.84,
+      "MB_per_s": 220.91,
+      "op": "read_bytes",
+      "files_per_s_median": 2409.95,
+      "MB_per_s_median": 220.74
+    },
+    {
+      "workers": 1,
+      "files": 400,
+      "seconds": 0.377,
+      "files_per_s": 1060.6,
+      "MB_per_s": 97.15,
+      "op": "read_decode",
+      "files_per_s_median": 1057.48,
+      "MB_per_s_median": 96.86
+    },
+    {
+      "workers": 4,
+      "files": 400,
+      "seconds": 0.325,
+      "files_per_s": 1229.67,
+      "MB_per_s": 112.63,
+      "op": "read_decode",
+      "files_per_s_median": 1224.93,
+      "MB_per_s_median": 112.2
+    },
+    {
+      "workers": 8,
+      "files": 400,
+      "seconds": 0.325,
+      "files_per_s": 1230.14,
+      "MB_per_s": 112.67,
+      "op": "read_decode",
+      "files_per_s_median": 1229.71,
+      "MB_per_s_median": 112.63
+    },
+    {
+      "workers": 16,
+      "files": 400,
+      "seconds": 0.328,
+      "files_per_s": 1218.71,
+      "MB_per_s": 111.63,
+      "op": "read_decode",
+      "files_per_s_median": 1208.93,
+      "MB_per_s_median": 110.73
+    }
+  ]
+}

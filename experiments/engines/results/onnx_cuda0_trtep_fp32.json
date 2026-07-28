@@ -1,0 +1,39 @@
+{
+  "tag": "onnx_cuda0_trtep_fp32",
+  "torch": "2.8.0+cu128",
+  "cuda": "12.8",
+  "timestamp": "2026-07-28T08:17:38",
+  "results": [
+    {
+      "engine": "onnxrt-trt-fused-fp32-trtfp16",
+      "device": "cuda:0",
+      "gpu": "NVIDIA GeForce RTX 3090",
+      "batch": 8,
+      "precision": "fp32",
+      "ok": true,
+      "error": "",
+      "latency_ms_mean": 47.529,
+      "latency_ms_median": 47.353,
+      "latency_ms_min": 47.115,
+      "latency_ms_p90": 48.698,
+      "latency_ms_std": 0.522,
+      "items_per_s": 168.318,
+      "items_per_s_best": 169.796,
+      "build_s": 4.19,
+      "peak_mem_mb": 600.5,
+      "notes": "providers=['TensorrtExecutionProvider', 'CUDAExecutionProvider', 'CPUExecutionProvider']",
+      "extra": {}
+    }
+  ],
+  "accuracy": {
+    "onnxrt-trt-fused-fp32-trtfp16": {
+      "n": 32,
+      "max_abs_dev": 0.005540370941162109,
+      "mean_abs_dev": 0.0015355348587036133,
+      "rmse": 0.0020415604115489577,
+      "bias": 5.0887465476989746e-05,
+      "pearson": 0.9999851135035972,
+      "spearman": 0.999266862170088
+    }
+  }
+}

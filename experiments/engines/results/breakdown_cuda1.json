@@ -1,0 +1,45 @@
+{
+  "gpu": "NVIDIA GeForce RTX 2080 Ti",
+  "stages": {
+    "1": {
+      "frontend_mel": 0.2171849992009811,
+      "encoder_fp32_stack13": 46.58103099973232,
+      "encoder_fp16_stack13": 14.980539001044235,
+      "encoder_fp16_fused": 13.033836999966297,
+      "layer_weight_contract": 0.10956000005535316,
+      "head": 2.9196110008342657,
+      "head_on_fp16_feats": 2.9578939993371023,
+      "total_fp32": 49.71782699976757,
+      "total_fp16_fused": 16.170633000001544,
+      "encoder_share_fp32": 0.9369080229502003,
+      "encoder_share_fp16": 0.8060189727863499
+    },
+    "4": {
+      "frontend_mel": 0.5454829988593701,
+      "encoder_fp32_stack13": 171.09374699975888,
+      "encoder_fp16_stack13": 56.1598629992659,
+      "encoder_fp16_fused": 45.81478599902766,
+      "layer_weight_contract": 0.21393799943325575,
+      "head": 9.888464001051034,
+      "head_on_fp16_feats": 9.959810000509606,
+      "total_fp32": 181.52769399966928,
+      "total_fp16_fused": 56.24873299893807,
+      "encoder_share_fp32": 0.9425214590125879,
+      "encoder_share_fp16": 0.8145034306798095
+    },
+    "8": {
+      "frontend_mel": 1.0669089988368796,
+      "encoder_fp32_stack13": 342.5774410006852,
+      "encoder_fp16_stack13": 116.63282200061076,
+      "encoder_fp16_fused": 89.97838499999489,
+      "layer_weight_contract": 0.8785900008660974,
+      "head": 19.906195999283227,
+      "head_on_fp16_feats": 19.939710000471678,
+      "total_fp32": 363.5505459988053,
+      "total_fp16_fused": 110.951489998115,
+      "encoder_share_fp32": 0.9423103465833084,
+      "encoder_share_fp16": 0.81097049712017
+    }
+  },
+  "file_read_ms_per_file": 6.749703078128277
+}

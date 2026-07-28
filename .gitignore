@@ -5,3 +5,8 @@ dist/
 build/
 .venv/
 *.egg
+.venv-engines/
+.venv-torchtrt/
+experiments/engines/artifacts/
+# exported ONNX / TRT engines / CT2 model are large build artefacts;
+# the measurements they produced live in experiments/engines/results/

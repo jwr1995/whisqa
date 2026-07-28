@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /home/will/repos/whisqa/.claude/worktrees/agent-acdd8069d4786e6d3/.venv-engines/bin/python -m ziglang c++ "$@"
