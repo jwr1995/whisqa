@@ -105,15 +105,17 @@ shapes are static and no item can influence another. Concretely, and enforced by
   which other files share its batch, or where it sits in the batch. This is the
   guarantee that matters for a corpus run, and it holds on every supported
   device and dtype.
-* **Batch size is exact on Ampere and newer** (bf16 or fp32): scores agree
-  across `batch_size` 1–16 to 6e-8, which is float32 rounding in the prediction
-  head.
-* **On Turing (`sm_75`, fp16) batch size is not bit-exact**: scores move by up
-  to 7.4e-5 (0.0004 MOS) between batch sizes, because the memory-efficient
-  attention kernel reduces in a different order for a different batch
-  dimension. That is well inside one representable fp16 step and far below the
-  model's own accuracy, but it is not zero. Pass `--dtype float32` if you need
-  bit-comparable numbers on a Turing card.
+* **Every batch size above one is exact.** The encoder is bit-identical at any
+  batch size given the same input, on both cards, in float16 and float32
+  alike. `batch_size=2` and `batch_size=16` give the same file the same score
+  to the last bit.
+* **`batch_size=1` differs in the last bit or two**, because `torch.stft` takes
+  a different path for a batch of one and shifts the log-mel by one float32
+  ulp. End to end that is at most 6.2e-5 (0.0003 MOS) on the 3090 and 1.4e-4
+  (0.0007 MOS) on the 2080 Ti — inside one representable float16 step, and far
+  below the model's own accuracy, but not zero. It is what you see if you
+  compare `predict()` (always batch 1) against an `annotate()` run. Pass
+  `--dtype float32` to shrink it to 1.7e-6.
 
 **Paths in the output** are relative to the scanned directory (e.g.
 `spk1/utt003.wav`), which keeps a result file portable and lets `--resume`
@@ -135,10 +137,31 @@ them per file:
 whisqa.annotate("/data/podcasts", "scores.jsonl", chunk_mode="windows")
 ```
 
-**Mixed-GPU consistency.** Each device picks its fastest dtype (bfloat16 on
-sm_80+, float16 below), which makes scores differ by ~0.01 MOS between, say, a
-3090 and a 2080 Ti. Pass `dtype="float16"` (`--dtype float16`) to force one
-dtype everywhere when corpus-wide consistency matters more than throughput.
+**Precision.** The Whisper encoder runs in **float16 on every CUDA device** and
+float32 on CPU; the prediction head is always float32. Measured against a
+float32 baseline on 32 real 30 s speech files:
+
+| encoder dtype | max deviation from fp32 | bias | Pearson r |
+|---|---|---|---|
+| float16 (default, RTX 3090) | 1.2e-3 MOS | +1.6e-4 | 0.9999989 |
+| float16 (default, RTX 2080 Ti) | 1.1e-3 MOS | +1.5e-4 | 0.9999990 |
+| bfloat16 (RTX 3090) | 1.6e-2 MOS | +3.3e-3 | 0.9999314 |
+
+bfloat16 is available with `dtype="bfloat16"` (`--dtype bfloat16`) but there is
+no reason to reach for it: it is an order of magnitude further from float32 and
+is not faster. Its usual advantage — fp32's exponent range — does not apply
+here, because the log-mel front end normalises the encoder's input into roughly
+[-1.5, +3.7] whatever the audio is, and the largest activation anywhere in the
+encoder is ~8e2 against float16's 65504 ceiling. Full-scale, clipped,
+DC-offset, digitally silent and 32768x overdriven inputs were all checked for
+overflow; none of them comes close.
+
+**Mixed-GPU consistency.** Because the dtype no longer varies by device, a
+corpus split across different cards is consistent: the same file scores within
+5.1e-4 MOS on an RTX 3090 and an RTX 2080 Ti, which is tighter than the 6.9e-4
+MOS the two cards manage in float32. (Under the old per-device policy — bf16 on
+sm_80+, fp16 below — the same comparison was 1.6e-2 MOS.) There is no longer
+any need to force a dtype for corpus-wide consistency.
 
 ## Citation
 

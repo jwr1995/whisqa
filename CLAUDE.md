@@ -48,15 +48,20 @@ Different batch sizes can select different GEMM kernels. One instance of this wa
 
 **cuBLAS split-K accumulated in bf16.** PyTorch defaults `torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction` to `True`, which lets cuBLAS accumulate split-K partial sums in the input dtype. Whether a kernel splits K depends on M — here the batch size — so `B=1` took a split-K GEMV reducing in bf16 while `B>=2` took a GEMM reducing in fp32. The gap compounded through the 12 encoder layers (2.0e-2 RMS-relative at the last hidden state) and surfaced as **5.8e-4 (~0.004 MOS)** between `B=1` and `B=8`. `_exact_reduction` in `_models/whisper_wrapper.py` pins both the bf16 and fp16 flags to `False` around the encoder forward. That makes the encoder bit-identical at every batch size on sm_86, **does not change any `B>=2` result** (the fast path was already reducing in fp32), and cost nothing measurable — 146.9 ms vs 146.6 ms per batch of 16 on the 3090, inside run-to-run noise.
 
-Current measured worst-case spread over `B` in {1,2,4,8,16}, same files:
+**`torch.stft` is not batch-invariant at B=1, and fp16 can see it.** This is the one remaining source, found when float16 became the default. Every batch size **above one** produces a bit-identical float32 log-mel; a batch of **one** differs by up to 2.4e-7, one float32 ulp at the mel's ~1.4 magnitude. bf16's 8-bit mantissa rounds that away at the cast, which is the only reason bf16 ever looked bit-exact end to end; fp16 carries it into the encoder and 12 layers amplify it. Nothing in `_exact_reduction` can reach it — fed identical mel, the fp16 encoder *is* bit-identical at every batch size on sm_86, verified per item.
 
-| device | dtype | worst pair |
-|---|---|---|
-| 3090 (sm_86) | float32 | 5.7e-7 |
-| 3090 (sm_86) | bfloat16 | 6.0e-8 |
-| 2080 Ti (sm_75) | float16 | 7.4e-5 (0.0004 MOS) |
+Current measured worst-case spread over `B` in {1,2,4,8,16}, 32 real 30 s files:
 
-Turing cannot be made exact — the memory-efficient SDPA kernel restructures its reduction with the batch dimension too — so the fp16 tolerance is set to one fp16 ulp at the output magnitude (2^-10 × 0.3 ≈ 3e-4). Tolerances live in `_BATCH_SIZE_ATOL` in `tests/test_batch.py` with the derivation.
+| device | dtype | worst pair | source |
+|---|---|---|---|
+| 3090 (sm_86) | float32 | 1.7e-6 | fp32 mel at B=1 + fp32 head |
+| 3090 (sm_86) | bfloat16 | 6.0e-8 | fp32 head only (mel difference rounds away) |
+| 3090 (sm_86) | **float16** (default) | **6.2e-5** (0.0003 MOS) | fp32 mel at B=1, amplified |
+| 2080 Ti (sm_75) | float16 (default) | 1.4e-4 (0.0007 MOS) | the above + memory-efficient SDPA |
+
+**Ampere fp16 is not materially tighter than Turing fp16** — 6.2e-5 against 1.4e-4, one factor of two, not an order — so the fp16 tolerance stays at one fp16 ulp at the output magnitude (2^-10 × 0.3 ≈ 3e-4) for both. Tightening it to the observed Ampere number would be calibrating below the dtype's own resolution, which is the exact mistake recorded below. Tolerances live in `_BATCH_SIZE_ATOL` in `tests/test_batch.py` with the derivation.
+
+**Do not assert an encoder property from a waveform.** `test_encoder_is_bit_exact_across_batch_sizes` used to score one probe item end to end, which folded the front end into a claim about the encoder. Under fp16 it passes at `seed=5` and fails at `seed=0` and `seed=6` — a coin flip on which probe item you look at. It now computes the mel once and slices it, and the front-end effect has its own test with its own bound.
 
 ### Correction to earlier notes in this file
 
@@ -65,15 +70,17 @@ An earlier revision of this file claimed "after the fix, B=1 vs B=8 agree to **2
 Two lessons worth keeping:
 
 - **Do not calibrate a tolerance from an observed number without checking it against the precision of the dtype it was measured in.** A tolerance tighter than the dtype's own resolution is measuring kernel dispatch, not correctness, and will break on any toolchain bump.
-- **Verify the dtype under test.** The suspicion here was that `load_model` was silently staying in fp32; it was not — `default_dtype('cuda:0')` returns bf16, `load_model` honours it, and the encoder parameters *and* activations are genuinely bf16. Confirm before theorising.
+- **Verify the dtype under test.** The suspicion at the time was that `load_model` was silently staying in fp32; it was not — `default_dtype` was honoured and the encoder parameters *and* activations were genuinely bf16. (`default_dtype('cuda:0')` returns **fp16** on this branch; the episode above predates that change.) Confirm before theorising.
 
 ## Hardware
 
 RTX 3090 (24 GB, `cuda:0`, sm_86) and RTX 2080 Ti (11 GB, `cuda:1`, sm_75), no NVLink.
 
 - **Never hardcode `"cuda"`** — it always resolves to `cuda:0` and silently breaks the second GPU. Take the device from `next(model.parameters()).device`.
-- **bf16 is 3090-only.** The 2080 Ti is Turing/sm_75 and has no bf16 tensor cores (needs sm_80+). Choose dtype per device: bf16 on the 3090, fp16 on the 2080 Ti. The prediction head stays fp32 either way. `whisqa.default_dtype(device)` encodes this.
-- **Mixing dtypes across cards makes scores mildly device-dependent**: the same file scores up to **~0.011 MOS** differently on the 3090 (bf16) vs the 2080 Ti (fp16). That is the price of running both cards at full speed. For a corpus that must be internally consistent, force one dtype everywhere (`--dtype float16` / `dtype="float16"`) and accept the 3090 running slightly slower.
+- **fp16 on every CUDA device, fp32 on CPU.** `whisqa.default_dtype(device)` encodes this; the prediction head stays fp32 regardless. It used to be bf16 on sm_80+ and fp16 below, on the assumption bf16 was the better modern default. Measured against fp32 on 32 real 30 s files, that was wrong: on the 3090 bf16 sits **1.6e-2 MOS** from fp32 (bias +3.3e-3, r 0.9999314) against fp16's **1.2e-3 MOS** (bias +1.6e-4, r 0.9999989) — a factor of 14, the same order as an int8 engine that was rejected on accuracy grounds — and bf16 is not faster.
+- **bf16 buys no dynamic range on this model, so its one real advantage does not apply.** The log-mel front end is a hard normaliser: an amplitude factor of *k* only shifts the log-mel by 0.5·log10(*k*), so the encoder's input lands in roughly [-1.5, +3.7] for anything — full-scale speech, a full-scale square wave, DC offset, clipped, digital silence, denormals, or 32768x overdriven audio. Largest activation anywhere in the 13 hidden states over all of those: **~8e2**, against fp16's 65504 ceiling. No `inf`/`NaN` in any of them. Reach for bf16 only to reproduce a run made under the old per-device default.
+- **A single dtype makes scores device-independent.** Same file on the 3090 and the 2080 Ti: **5.1e-4 MOS** apart, which is *tighter* than the 6.9e-4 MOS the two cards manage in fp32. Under the old mixed policy it was 1.6e-2 MOS. The old advice to force one dtype for corpus-wide consistency is obsolete — that is now the default.
+- **bf16 still needs sm_80+** if you override to it: the 2080 Ti is Turing/sm_75 and has no bf16 tensor cores, so `dtype="bfloat16"` there falls back to a slow emulated path.
 - **SDPA does not gracefully fall back on sm_75.** Passing `attn_implementation="sdpa"` is necessary (eager attention materialises `(B, 12, 1500, 1500)` per layer and is what caps batch size), but on the 2080 Ti PyTorch's dispatcher selects the FlashAttention backend and raises *"FlashAttention only supports Ampere GPUs or newer"* rather than falling back to the memory-efficient kernel. Pre-Ampere devices must be pinned explicitly with `torch.nn.attention.sdpa_kernel([EFFICIENT_ATTENTION, MATH])`; see `_attention_ctx` in `_models/whisper_wrapper.py`. Leave sm_80+ on the default path so it still gets Flash.
 - There are no gradients, so nothing to all-reduce. For multi-GPU use **two independent single-GPU processes**, not DDP and not `DataParallel` (the latter is GIL-bound). NVLink is irrelevant here.
 
@@ -95,7 +102,7 @@ Audio corpora live at `/mnt/data` (`speech/`, `noise/`, `rir/`, `manifests/`). T
 
 - **`pad_or_trim` truncates past 30 s.** A 5-minute file is scored on its first 30 s only. Handled by `chunk_mode`: `"first"` remains the default and now warns when it truncates, `"windows"` scores every 30 s window and averages per file. The window index is built from header-only `sf.info()`, so planning a corpus costs no decoding.
 - **Missing `sample_rate` on array input.** Assuming 16 kHz for a 44.1 kHz array silently mis-scores it. Now raises; callers who really have rate-less 16 kHz arrays opt in with `assume_sample_rate=16000`. File-path input is unaffected — the rate comes from the header.
-- **Don't stack the 13 hidden states.** `torch.stack(out.hidden_states)` duplicates the tuple HF already holds (+30 MB/item bf16) and `.float()` on the stacked result widens all 13 at once (+60 MB/item). Accumulate the weighted sum one layer at a time instead. Widen each layer to fp32 *before* scaling: accumulating in bf16 is cheaper but moves scores ~0.002 MOS off the historical baseline.
+- **Don't stack the 13 hidden states.** `torch.stack(out.hidden_states)` duplicates the tuple HF already holds (+30 MB/item in fp16) and `.float()` on the stacked result widens all 13 at once (+60 MB/item). Accumulate the weighted sum one layer at a time instead. Widen each layer to fp32 *before* scaling: accumulating in the encoder's own dtype is cheaper but moves scores ~0.002 MOS off the historical baseline.
 - **A file that fails to decode must not stall the pipeline.** Anything that emits results in input order has to track windows *processed* separately from windows *succeeded*, or one corrupt file blocks every result behind it.
 - **`checkpoints/*.pt` are Git-LFS pointers** and `git lfs` is not installed on this machine, so the legacy `get_score.py` cannot run from a fresh clone. The packaged stripped checkpoints under `whisqa/_models/` are ordinary committed files and are what the package actually uses.
 - `models/` is a dead duplicate of `whisqa/_models/`, kept for reproducibility.
