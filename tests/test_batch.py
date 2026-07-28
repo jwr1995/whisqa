@@ -285,23 +285,28 @@ class TestBatchSizeEquivalence:
 
         encoder = batch_model.feat_extract
         batch = _stack(_make_varied_audio(4, seed=0), device)
-        with torch.inference_mode():
-            mel = log_mel_spectrogram(batch).to(encoder.dtype)
+
+        def hidden(mel):
             with _attention_ctx(device), _exact_reduction(device):
-                one = encoder.model(
-                    input_features=mel[0:1], return_dict=True, output_hidden_states=True
-                ).hidden_states
-                four = encoder.model(
-                    input_features=mel[0:4], return_dict=True, output_hidden_states=True
+                return encoder.model(
+                    input_features=mel, return_dict=True, output_hidden_states=True
                 ).hidden_states
 
-        for i, (a, b) in enumerate(zip(one, four)):
-            assert torch.equal(a[0], b[0]), (
-                f"encoder hidden state {i} differs between batch=1 and batch=4 "
-                f"by {(a[0].float() - b[0].float()).abs().max().item():.3e} on "
-                f"bit-identical input; _exact_reduction is not holding in "
-                f"{encoder.dtype}"
-            )
+        with torch.inference_mode():
+            mel = log_mel_spectrogram(batch).to(encoder.dtype)
+            four = hidden(mel)
+            # every item, not just the first: the effect this guards against
+            # does not hit every item in a batch, so a single probe can miss it
+            for item in range(4):
+                one = hidden(mel[item : item + 1])
+                for i, (a, b) in enumerate(zip(one, four)):
+                    assert torch.equal(a[0], b[item]), (
+                        f"encoder hidden state {i} of item {item} differs "
+                        f"between batch=1 and batch=4 by "
+                        f"{(a[0].float() - b[item].float()).abs().max().item():.3e} "
+                        f"on bit-identical input; _exact_reduction is not "
+                        f"holding in {encoder.dtype}"
+                    )
 
     def test_mel_frontend_is_exact_for_every_batch_size_above_one(self, batch_model):
         """Locate the front end's contribution to the batch-size spread, and bound it.
