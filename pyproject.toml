@@ -36,7 +36,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-mock"]
+loss = ["openai-whisper>=20231117"]
+dev = ["pytest", "pytest-mock", "openai-whisper>=20231117"]
 
 [project.scripts]
 whisqa = "whisqa.cli:main"

@@ -59,6 +59,26 @@ whisqa speech.wav --model multi
 whisqa speech.wav --no-warn-resample
 ```
 
+## Differentiable loss
+
+`WhiSQALoss` turns WhiSQA into a training objective (e.g. for speech enhancement).
+Its Mel front end uses `openai-whisper`'s torch implementation, so gradients flow back to the waveform.
+
+```bash
+pip install "whisqa[loss]"
+```
+
+```python
+import whisqa
+
+criterion = whisqa.WhiSQALoss()           # frozen WhiSQA, eval mode, float32
+loss = criterion(enhanced)                # enhanced: (B, T) at 16 kHz → 1 - MOS/5
+loss.backward()
+
+# Multi-head: weight the five P.835 dimensions
+criterion = whisqa.WhiSQALoss("multi", weights=[1, 1, 0, 0, 0])
+```
+
 ## Citation
 
 [![arXiv](https://img.shields.io/badge/arXiv-2508.02210-b31b1b.svg)](https://arxiv.org/abs/2508.02210)

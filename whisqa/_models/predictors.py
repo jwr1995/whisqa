@@ -66,7 +66,13 @@ class SingleHeadPredictor(nn.Module):
     def forward(self, x: Tensor) -> Tensor:
         # Encoder runs in its dtype (default bfloat16); cast to float32
         # immediately so the float32 head (BatchNorm, transformer) is consistent.
-        feats = self.feat_extract(x).float()
+        return self._head(self.feat_extract(x).float())
+
+    def forward_mel(self, mel: Tensor) -> Tensor:
+        """Score precomputed log-Mel features ``(B, 80, 3000)``. Differentiable."""
+        return self._head(self.feat_extract.encode(mel).float())
+
+    def _head(self, feats: Tensor) -> Tensor:
         feats = feats @ self.softmax(self.layer_weights)
         feats = self.norm_input(feats.permute(0, 2, 1)).permute(0, 2, 1)
         out = self.transformer(feats)
@@ -98,7 +104,13 @@ class MultiHeadPredictor(nn.Module):
         self.sigmoid = nn.Sigmoid()
 
     def forward(self, x: Tensor) -> Tensor:
-        feats = self.feat_extract(x).float()
+        return self._head(self.feat_extract(x).float())
+
+    def forward_mel(self, mel: Tensor) -> Tensor:
+        """Score precomputed log-Mel features ``(B, 80, 3000)``. Differentiable."""
+        return self._head(self.feat_extract.encode(mel).float())
+
+    def _head(self, feats: Tensor) -> Tensor:
         feats = feats @ self.softmax(self.layer_weights)
         feats = self.norm_input(feats.permute(0, 2, 1)).permute(0, 2, 1)
         out = self.transformer(feats)

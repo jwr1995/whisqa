@@ -95,6 +95,14 @@ class WhisperWrapper_encoder(nn.Module):
             data = self.feature_extractor(d_list, sampling_rate=16000, return_tensors="pt")
             data_feats = data.input_features.to(self.device).to(self.dtype)
 
+        return self.encode(data_feats)
+
+    def encode(self, mel: torch.Tensor) -> torch.Tensor:
+        """Run the Whisper encoder on log-Mel features of shape ``(B, 80, 3000)``.
+
+        Differentiable with respect to ``mel``; used by :class:`whisqa.WhiSQALoss`.
+        """
+        data_feats = mel.to(self.dtype)
         if self.layer is None:
             out = self.model(input_features=data_feats, return_dict=True)
             return out[0]
