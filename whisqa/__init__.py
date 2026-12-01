@@ -15,7 +15,7 @@ from whisqa._checkpoints import get_checkpoint_stream
 from whisqa._models.predictors import MultiHeadPredictor, SingleHeadPredictor
 
 __version__ = "0.1.5"
-__all__ = ["predict", "load_model", "WhiSQA"]
+__all__ = ["predict", "load_model", "WhiSQA", "WhiSQALoss", "whisper_log_mel"]
 
 _DIMENSIONS = ["mos", "noisiness", "coloration", "discontinuity", "loudness"]
 
@@ -289,3 +289,8 @@ class WhiSQA:
                 print(f"Warning: skipping {f.name} — {exc}", file=sys.stderr)
 
         return results
+
+
+# Imported last: loss.py uses load_model lazily. openai-whisper is only
+# needed when WhiSQALoss / whisper_log_mel is actually used.
+from whisqa.loss import WhiSQALoss, whisper_log_mel  # noqa: E402
